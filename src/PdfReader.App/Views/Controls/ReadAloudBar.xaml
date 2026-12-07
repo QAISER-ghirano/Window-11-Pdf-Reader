@@ -1,0 +1,113 @@
+<UserControl
+    x:Class="PdfReader.App.Views.Controls.ReadAloudBar"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:PdfReader.App.ViewModels">
+
+    <Border
+        CornerRadius="8"
+        Padding="12,6"
+        BorderThickness="1"
+        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+        AutomationProperties.Name="Read aloud playback bar">
+        <Border.Shadow>
+            <ThemeShadow />
+        </Border.Shadow>
+
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <FontIcon Glyph="&#xE767;" FontSize="15" Margin="2,0,4,0" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+
+            <Button
+                Style="{StaticResource ToolbarIconButtonStyle}"
+                Command="{x:Bind ViewModel.PreviousParagraphCommand, Mode=OneWay}"
+                ToolTipService.ToolTip="Previous paragraph"
+                AutomationProperties.Name="Previous paragraph">
+                <FontIcon Glyph="&#xE892;" FontSize="14" />
+            </Button>
+
+            <Button
+                Style="{StaticResource AccentButtonStyle}"
+                Padding="10,6"
+                CornerRadius="4"
+                Command="{x:Bind ViewModel.TogglePlayPauseCommand, Mode=OneWay}"
+                ToolTipService.ToolTip="Play or pause Read Aloud"
+                AutomationProperties.Name="Play or pause Read Aloud">
+                <FontIcon x:Name="PlayPauseIcon" Glyph="{x:Bind GetPlayPauseGlyph(ViewModel.IsPlaying), Mode=OneWay}" FontSize="14" />
+            </Button>
+
+            <Button
+                Style="{StaticResource ToolbarIconButtonStyle}"
+                Command="{x:Bind ViewModel.NextParagraphCommand, Mode=OneWay}"
+                ToolTipService.ToolTip="Next paragraph"
+                AutomationProperties.Name="Next paragraph">
+                <FontIcon Glyph="&#xE893;" FontSize="14" />
+            </Button>
+
+            <TextBlock
+                Text="{x:Bind ViewModel.ProgressLabel, Mode=OneWay}"
+                VerticalAlignment="Center"
+                Margin="6,0"
+                Style="{StaticResource CaptionTextBlockStyle}"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+            <AppBarSeparator />
+
+            <Button
+                Style="{StaticResource ToolbarIconButtonStyle}"
+                ToolTipService.ToolTip="Voice and speed options"
+                AutomationProperties.Name="Voice options">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE7F3;" FontSize="14" />
+                    <TextBlock Text="Voice options" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                    <TextBlock Text="{x:Bind ViewModel.SpeedLabel, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </StackPanel>
+                <Button.Flyout>
+                    <Flyout
+                        ShouldConstrainToRootBounds="False"
+                        FlyoutPresenterStyle="{StaticResource AcrylicFlyoutPresenterStyle}">
+                        <Flyout.SystemBackdrop>
+                            <DesktopAcrylicBackdrop />
+                        </Flyout.SystemBackdrop>
+                        <StackPanel Width="290" Spacing="12">
+                            <TextBlock Text="Read aloud settings" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <StackPanel Spacing="4">
+                                <Grid>
+                                    <TextBlock Text="Speed" Style="{StaticResource CaptionTextBlockStyle}" />
+                                    <TextBlock
+                                        Text="{x:Bind ViewModel.SpeedLabel, Mode=OneWay}"
+                                        HorizontalAlignment="Right"
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        FontWeight="SemiBold" />
+                                </Grid>
+                                <Slider
+                                    Minimum="0.5"
+                                    Maximum="2.5"
+                                    StepFrequency="0.25"
+                                    TickFrequency="0.5"
+                                    TickPlacement="BottomRight"
+                                    Value="{x:Bind ViewModel.Speed, Mode=TwoWay}"
+                                    AutomationProperties.Name="Reading speed" />
+                            </StackPanel>
+                            <ComboBox
+                                Header="Voice"
+                                HorizontalAlignment="Stretch"
+                                ItemsSource="{x:Bind ViewModel.AvailableVoices, Mode=OneWay}"
+                                SelectedItem="{x:Bind ViewModel.SelectedVoice, Mode=TwoWay}"
+                                DisplayMemberPath="DisplayName"
+                                AutomationProperties.Name="Select voice" />
+                        </StackPanel>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+
+            <Button
+                Style="{StaticResource ToolbarIconButtonStyle}"
+                Command="{x:Bind ViewModel.StopCommand, Mode=OneWay}"
+                ToolTipService.ToolTip="Close Read Aloud"
+                AutomationProperties.Name="Close Read Aloud">
+                <FontIcon Glyph="&#xE711;" FontSize="12" />
+            </Button>
+        </StackPanel>
+    </Border>
+</UserControl>

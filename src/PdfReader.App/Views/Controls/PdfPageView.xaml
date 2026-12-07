@@ -1,0 +1,59 @@
+<UserControl
+    x:Class="PdfReader.App.Views.Controls.PdfPageView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="True"
+    UseSystemFocusVisuals="False"
+    KeyDown="OnPageKeyDown">
+
+    <Grid
+        x:Name="PageRootGrid"
+        Background="White"
+        CornerRadius="4"
+        BorderThickness="1"
+        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+        <Grid.Shadow>
+            <ThemeShadow />
+        </Grid.Shadow>
+
+        <!-- 1. Rendered PDF Page Surface -->
+        <Image
+            x:Name="PageBitmapImage"
+            Stretch="Fill"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch" />
+
+        <ProgressRing
+            x:Name="LoadingRing"
+            IsActive="False"
+            Width="28"
+            Height="28"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center" />
+
+        <!-- 2. Search Match Highlights -->
+        <Canvas x:Name="SearchHighlightCanvas" IsHitTestVisible="False" />
+
+        <!-- 3. Read Aloud Synchronized Sentence & Word Highlights -->
+        <Canvas x:Name="ReadAloudCanvas" IsHitTestVisible="False" />
+
+        <!-- 4. Text Selection & Caret Browsing Cursor -->
+        <Canvas x:Name="SelectionAndCaretCanvas" IsHitTestVisible="False" />
+
+        <!-- 5. Highlights & Freehand Ink Strokes -->
+        <Canvas x:Name="AnnotationInkCanvas" IsHitTestVisible="False" />
+
+        <!-- 6. Pointer Interaction Layer -->
+        <Grid
+            x:Name="PointerOverlay"
+            Background="Transparent"
+            PointerPressed="OnOverlayPointerPressed"
+            PointerMoved="OnOverlayPointerMoved"
+            PointerReleased="OnOverlayPointerReleased"
+            PointerCanceled="OnOverlayPointerCanceled"
+            RightTapped="OnOverlayRightTapped" />
+
+        <!-- 7. Interactive FreeText Boxes, Sticky Note Pins, and AcroForm Controls -->
+        <Canvas x:Name="InteractiveWidgetsCanvas" />
+    </Grid>
+</UserControl>

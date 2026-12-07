@@ -1,0 +1,847 @@
+<UserControl
+    x:Class="PdfReader.App.Views.PdfTabPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:PdfReader.App.Views.Controls"
+    xmlns:models="using:PdfReader.Core.Models"
+    xmlns:vm="using:PdfReader.App.ViewModels">
+
+    <Grid Background="Transparent">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Keyboard Shortcuts -->
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="O" Modifiers="Control" Invoked="OnAccelOpen" />
+            <KeyboardAccelerator Key="T" Modifiers="Control" Invoked="OnAccelNewTab" />
+            <KeyboardAccelerator Key="W" Modifiers="Control" Invoked="OnAccelCloseTab" />
+            <KeyboardAccelerator Key="S" Modifiers="Control" Invoked="OnAccelSave" />
+            <KeyboardAccelerator Key="S" Modifiers="Control,Shift" Invoked="OnAccelSaveAs" />
+            <KeyboardAccelerator Key="P" Modifiers="Control" Invoked="OnAccelPrint" />
+            <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="OnAccelFind" />
+            <KeyboardAccelerator Key="Z" Modifiers="Control" Invoked="OnAccelUndo" />
+            <KeyboardAccelerator Key="Y" Modifiers="Control" Invoked="OnAccelRedo" />
+            <KeyboardAccelerator Key="Add" Modifiers="Control" Invoked="OnAccelZoomIn" />
+            <KeyboardAccelerator Key="Subtract" Modifiers="Control" Invoked="OnAccelZoomOut" />
+            <KeyboardAccelerator Key="Number0" Modifiers="Control" Invoked="OnAccelResetZoom" />
+            <KeyboardAccelerator Key="F7" Invoked="OnAccelCaretBrowsing" />
+            <KeyboardAccelerator Key="F11" Invoked="OnAccelFullScreen" />
+            <KeyboardAccelerator Key="F11" Modifiers="Control" Invoked="OnAccelFullScreen" />
+            <KeyboardAccelerator Key="U" Modifiers="Control,Shift" Invoked="OnAccelReadAloud" />
+            <KeyboardAccelerator Key="Escape" Invoked="OnAccelEscape" />
+        </Grid.KeyboardAccelerators>
+
+        <!-- ThemeResource proxies resolved by WinUI automatically across Light/Dark themes -->
+        <Border x:Name="ToolbarAcrylicProxy" Visibility="Collapsed" Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" />
+        <Border x:Name="ToolbarLayerProxy" Visibility="Collapsed" Background="{ThemeResource LayerFillColorDefaultBrush}" />
+        <Border x:Name="ViewportLayerAltProxy" Visibility="Collapsed" Background="{ThemeResource LayerFillColorAltBrush}" />
+
+        <!-- Pin-able / Floating Fullscreen Top Toolbar (Microsoft Edge PDF Reader Style) -->
+        <Border
+            x:Name="TopToolbarHost"
+            Grid.Row="0"
+            Canvas.ZIndex="20"
+            Background="{ThemeResource LayerFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="0,0,0,1"
+            Padding="8,4">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left: Pane + File Operations -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <ToggleButton
+                        Style="{StaticResource ToolbarToggleButtonStyle}"
+                        IsChecked="{x:Bind ViewModel.IsPaneOpen, Mode=TwoWay}"
+                        IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                        ToolTipService.ToolTip="Table of contents, thumbnails &amp; signatures"
+                        AutomationProperties.Name="Toggle navigation pane">
+                        <FontIcon Glyph="&#xE8FD;" FontSize="15" />
+                    </ToggleButton>
+
+                    <Button
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        Command="{x:Bind ViewModel.OpenFileCommand, Mode=OneWay}"
+                        ToolTipService.ToolTip="Open PDF (Ctrl+O)"
+                        AutomationProperties.Name="Open PDF">
+                        <FontIcon Glyph="&#xE8E5;" FontSize="15" />
+                    </Button>
+
+                    <Button
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        Command="{x:Bind ViewModel.SaveCommand, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                        ToolTipService.ToolTip="Save (Ctrl+S)"
+                        AutomationProperties.Name="Save">
+                        <FontIcon Glyph="&#xE74E;" FontSize="15" />
+                    </Button>
+
+                    <Button
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        Command="{x:Bind ViewModel.SaveAsCommand, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                        ToolTipService.ToolTip="Save As (Ctrl+Shift+S)"
+                        AutomationProperties.Name="Save As">
+                        <FontIcon Glyph="&#xE792;" FontSize="15" />
+                    </Button>
+
+                    <Button
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        Command="{x:Bind ViewModel.PrintCommand, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.CanPrint, Mode=OneWay}"
+                        ToolTipService.ToolTip="Print (Ctrl+P)"
+                        AutomationProperties.Name="Print">
+                        <FontIcon Glyph="&#xE749;" FontSize="15" />
+                    </Button>
+                </StackPanel>
+
+                <!-- Center: Page Navigation, Zoom, Layout, Annotation Tools -->
+                <ScrollViewer
+                    Grid.Column="1"
+                    HorizontalScrollMode="Auto"
+                    HorizontalScrollBarVisibility="Hidden"
+                    VerticalScrollMode="Disabled"
+                    VerticalScrollBarVisibility="Disabled"
+                    HorizontalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Padding="8,0">
+                        <!-- Page Jump -->
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Command="{x:Bind ViewModel.PreviousPageCommand, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                            ToolTipService.ToolTip="Previous page"
+                            AutomationProperties.Name="Previous page">
+                            <FontIcon Glyph="&#xE70E;" FontSize="12" />
+                        </Button>
+
+                        <TextBox
+                            x:Name="PageJumpBox"
+                            Width="46"
+                            MinHeight="28"
+                            Padding="4,3"
+                            TextAlignment="Center"
+                            VerticalAlignment="Center"
+                            Text="{x:Bind ViewModel.CurrentPage, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                            KeyDown="OnPageJumpKeyDown"
+                            LostFocus="OnPageJumpLostFocus"
+                            AutomationProperties.Name="Current page number" />
+
+                        <TextBlock
+                            VerticalAlignment="Center"
+                            Margin="2,0,4,0"
+                            Style="{StaticResource CaptionTextBlockStyle}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}">
+                            <Run Text="of " /><Run Text="{x:Bind ViewModel.TotalPages, Mode=OneWay}" />
+                        </TextBlock>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Command="{x:Bind ViewModel.NextPageCommand, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                            ToolTipService.ToolTip="Next page"
+                            AutomationProperties.Name="Next page">
+                            <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                        </Button>
+
+                        <AppBarSeparator />
+
+                        <!-- Zoom & Fit -->
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Command="{x:Bind ViewModel.ZoomOutCommand, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                            ToolTipService.ToolTip="Zoom out (Ctrl+-)"
+                            AutomationProperties.Name="Zoom out">
+                            <FontIcon Glyph="&#xE71F;" FontSize="14" />
+                        </Button>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            MinWidth="62"
+                            IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                            ToolTipService.ToolTip="Zoom level and fit options"
+                            AutomationProperties.Name="Zoom level">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <TextBlock Text="{x:Bind ViewModel.ZoomPercentText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                                <FontIcon Glyph="&#xE70D;" FontSize="9" />
+                            </StackPanel>
+                            <Button.Flyout>
+                                <Flyout ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource AcrylicFlyoutPresenterStyle}">
+                                    <Flyout.SystemBackdrop>
+                                        <DesktopAcrylicBackdrop />
+                                    </Flyout.SystemBackdrop>
+                                    <StackPanel Width="200" Spacing="6">
+                                        <TextBox
+                                            x:Name="CustomZoomBox"
+                                            Header="Custom zoom (%)"
+                                            PlaceholderText="e.g. 125"
+                                            Text="{x:Bind ViewModel.ZoomPercentText, Mode=OneWay}"
+                                            KeyDown="OnCustomZoomKeyDown" />
+                                        <Button HorizontalAlignment="Stretch" Content="Fit to width" Command="{x:Bind ViewModel.FitToWidthCommand, Mode=OneWay}" />
+                                        <Button HorizontalAlignment="Stretch" Content="Fit to page" Command="{x:Bind ViewModel.FitToPageCommand, Mode=OneWay}" />
+                                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2" />
+                                        <Button HorizontalAlignment="Stretch" Content="50%" Click="OnPresetZoomClick" Tag="50" />
+                                        <Button HorizontalAlignment="Stretch" Content="75%" Click="OnPresetZoomClick" Tag="75" />
+                                        <Button HorizontalAlignment="Stretch" Content="100%" Click="OnPresetZoomClick" Tag="100" />
+                                        <Button HorizontalAlignment="Stretch" Content="125%" Click="OnPresetZoomClick" Tag="125" />
+                                        <Button HorizontalAlignment="Stretch" Content="150%" Click="OnPresetZoomClick" Tag="150" />
+                                        <Button HorizontalAlignment="Stretch" Content="200%" Click="OnPresetZoomClick" Tag="200" />
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Command="{x:Bind ViewModel.ZoomInCommand, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                            ToolTipService.ToolTip="Zoom in (Ctrl++)"
+                            AutomationProperties.Name="Zoom in">
+                            <FontIcon Glyph="&#xE8A3;" FontSize="14" />
+                        </Button>
+
+                        <!-- Page View Layout -->
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                            ToolTipService.ToolTip="Page view"
+                            AutomationProperties.Name="Page view options">
+                            <FontIcon Glyph="&#xE8A1;" FontSize="15" />
+                            <Button.Flyout>
+                                <MenuFlyout ShouldConstrainToRootBounds="False" MenuFlyoutPresenterStyle="{StaticResource AcrylicMenuFlyoutPresenterStyle}">
+                                    <MenuFlyout.SystemBackdrop>
+                                        <DesktopAcrylicBackdrop />
+                                    </MenuFlyout.SystemBackdrop>
+                                    <RadioMenuFlyoutItem x:Name="ViewSinglePageItem" GroupName="PageViewMode" Text="Single page" Click="OnViewModeClick" Tag="SinglePage" IsChecked="True" />
+                                    <RadioMenuFlyoutItem x:Name="ViewTwoPageItem" GroupName="PageViewMode" Text="Two-page" Click="OnViewModeClick" Tag="TwoPage" />
+                                    <RadioMenuFlyoutItem x:Name="ViewTwoPageCoverItem" GroupName="PageViewMode" Text="Show cover page separately in two-page view" Click="OnViewModeClick" Tag="TwoPageWithCover" />
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem Text="Rotate 90° clockwise" Command="{x:Bind ViewModel.RotateClockwiseCommand, Mode=OneWay}" />
+                                    <MenuFlyoutItem Text="Rotate 90° counterclockwise" Command="{x:Bind ViewModel.RotateCounterClockwiseCommand, Mode=OneWay}" />
+                                    <ToggleMenuFlyoutItem Text="Persist rotation on save" IsChecked="{x:Bind ViewModel.PersistRotationOnSave, Mode=TwoWay}" />
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Command="{x:Bind ViewModel.RotateClockwiseCommand, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                            ToolTipService.ToolTip="Rotate clockwise"
+                            AutomationProperties.Name="Rotate clockwise">
+                            <FontIcon Glyph="&#xE7AD;" FontSize="15" />
+                        </Button>
+
+                        <AppBarSeparator />
+
+                        <!-- Annotation & Editing Tools -->
+                        <ToggleButton
+                            x:Name="HighlightToolButton"
+                            Style="{StaticResource ToolbarToggleButtonStyle}"
+                            IsChecked="{x:Bind IsToolActive(ViewModel.ActiveTool, 'Highlight'), Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            Click="OnHighlightToolClick"
+                            ToolTipService.ToolTip="Highlight"
+                            AutomationProperties.Name="Highlight tool">
+                            <FontIcon Glyph="&#xE7E6;" FontSize="15" />
+                        </ToggleButton>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Padding="3,6"
+                            MinWidth="18"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            ToolTipService.ToolTip="Highlight color and opacity"
+                            AutomationProperties.Name="Highlight options">
+                            <FontIcon Glyph="&#xE70D;" FontSize="9" />
+                            <Button.Flyout>
+                                <Flyout x:Name="HighlightOptionsFlyout" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource AcrylicFlyoutPresenterStyle}">
+                                    <Flyout.SystemBackdrop>
+                                        <DesktopAcrylicBackdrop />
+                                    </Flyout.SystemBackdrop>
+                                    <StackPanel Width="210" Spacing="10">
+                                        <TextBlock Text="Highlight color" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FFFFEB3B" Click="OnHighlightSwatchClick" Tag="#FFFFEB3B" AutomationProperties.Name="Yellow" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF76FF7A" Click="OnHighlightSwatchClick" Tag="#FF76FF7A" AutomationProperties.Name="Green" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF4FE3FF" Click="OnHighlightSwatchClick" Tag="#FF4FE3FF" AutomationProperties.Name="Cyan" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FFFF8AC8" Click="OnHighlightSwatchClick" Tag="#FFFF8AC8" AutomationProperties.Name="Pink" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FFEF5350" Click="OnHighlightSwatchClick" Tag="#FFEF5350" AutomationProperties.Name="Red" />
+                                        </StackPanel>
+                                        <Slider
+                                            Header="Opacity"
+                                            Minimum="0.2"
+                                            Maximum="0.9"
+                                            StepFrequency="0.05"
+                                            Value="{x:Bind ViewModel.HighlightOpacity, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <ToggleButton
+                            x:Name="DrawToolButton"
+                            Style="{StaticResource ToolbarToggleButtonStyle}"
+                            IsChecked="{x:Bind IsToolActive(ViewModel.ActiveTool, 'Draw'), Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            Click="OnDrawToolClick"
+                            ToolTipService.ToolTip="Draw (Mouse, Touch &amp; Windows Ink)"
+                            AutomationProperties.Name="Draw tool">
+                            <FontIcon Glyph="&#xEE56;" FontSize="15" />
+                        </ToggleButton>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Padding="3,6"
+                            MinWidth="18"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            ToolTipService.ToolTip="Pen color and thickness"
+                            AutomationProperties.Name="Draw options">
+                            <FontIcon Glyph="&#xE70D;" FontSize="9" />
+                            <Button.Flyout>
+                                <Flyout x:Name="InkOptionsFlyout" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource AcrylicFlyoutPresenterStyle}">
+                                    <Flyout.SystemBackdrop>
+                                        <DesktopAcrylicBackdrop />
+                                    </Flyout.SystemBackdrop>
+                                    <StackPanel Width="210" Spacing="10">
+                                        <TextBlock Text="Pen ink" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF0067C0" Click="OnInkSwatchClick" Tag="#FF0067C0" AutomationProperties.Name="Blue ink" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF1B1B1B" Click="OnInkSwatchClick" Tag="#FF1B1B1B" AutomationProperties.Name="Black ink" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FFD13438" Click="OnInkSwatchClick" Tag="#FFD13438" AutomationProperties.Name="Red ink" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF107C10" Click="OnInkSwatchClick" Tag="#FF107C10" AutomationProperties.Name="Green ink" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF881798" Click="OnInkSwatchClick" Tag="#FF881798" AutomationProperties.Name="Purple ink" />
+                                        </StackPanel>
+                                        <Slider
+                                            Header="Stroke thickness"
+                                            Minimum="1"
+                                            Maximum="20"
+                                            StepFrequency="1"
+                                            Value="{x:Bind ViewModel.InkStrokeWidth, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <ToggleButton
+                            x:Name="EraseToolButton"
+                            Style="{StaticResource ToolbarToggleButtonStyle}"
+                            IsChecked="{x:Bind IsToolActive(ViewModel.ActiveTool, 'Erase'), Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            Click="OnEraseToolClick"
+                            ToolTipService.ToolTip="Erase ink and highlights"
+                            AutomationProperties.Name="Eraser tool">
+                            <FontIcon Glyph="&#xE75C;" FontSize="15" />
+                        </ToggleButton>
+
+                        <ToggleButton
+                            x:Name="AddTextToolButton"
+                            Style="{StaticResource ToolbarToggleButtonStyle}"
+                            IsChecked="{x:Bind IsToolActive(ViewModel.ActiveTool, 'AddText'), Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            Click="OnAddTextToolClick"
+                            ToolTipService.ToolTip="Add text box"
+                            AutomationProperties.Name="Add text tool">
+                            <FontIcon Glyph="&#xE8D2;" FontSize="15" />
+                        </ToggleButton>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Padding="3,6"
+                            MinWidth="18"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            ToolTipService.ToolTip="Text font size, color &amp; spacing"
+                            AutomationProperties.Name="Add text options">
+                            <FontIcon Glyph="&#xE70D;" FontSize="9" />
+                            <Button.Flyout>
+                                <Flyout x:Name="FreeTextOptionsFlyout" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource AcrylicFlyoutPresenterStyle}">
+                                    <Flyout.SystemBackdrop>
+                                        <DesktopAcrylicBackdrop />
+                                    </Flyout.SystemBackdrop>
+                                    <StackPanel Width="220" Spacing="10">
+                                        <TextBlock Text="Text box style" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF1B1B1B" Click="OnFreeTextColorClick" Tag="#FF1B1B1B" AutomationProperties.Name="Black text" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF0067C0" Click="OnFreeTextColorClick" Tag="#FF0067C0" AutomationProperties.Name="Blue text" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FFD13438" Click="OnFreeTextColorClick" Tag="#FFD13438" AutomationProperties.Name="Red text" />
+                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF107C10" Click="OnFreeTextColorClick" Tag="#FF107C10" AutomationProperties.Name="Green text" />
+                                        </StackPanel>
+                                        <Slider Header="Font size" Minimum="8" Maximum="48" StepFrequency="2" Value="{x:Bind ViewModel.FreeTextFontSize, Mode=TwoWay}" />
+                                        <Slider Header="Line spacing" Minimum="1.0" Maximum="2.0" StepFrequency="0.1" Value="{x:Bind ViewModel.FreeTextLineSpacing, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <ToggleButton
+                            x:Name="AddNoteToolButton"
+                            Style="{StaticResource ToolbarToggleButtonStyle}"
+                            IsChecked="{x:Bind IsToolActive(ViewModel.ActiveTool, 'AddNote'), Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            Click="OnAddNoteToolClick"
+                            ToolTipService.ToolTip="Add comment note"
+                            AutomationProperties.Name="Add comment note tool">
+                            <FontIcon Glyph="&#xE90A;" FontSize="15" />
+                        </ToggleButton>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Command="{x:Bind ViewModel.UndoCommand, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanUndo, Mode=OneWay}"
+                            ToolTipService.ToolTip="Undo (Ctrl+Z)"
+                            AutomationProperties.Name="Undo">
+                            <FontIcon Glyph="&#xE7A7;" FontSize="14" />
+                        </Button>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Command="{x:Bind ViewModel.RedoCommand, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanRedo, Mode=OneWay}"
+                            ToolTipService.ToolTip="Redo (Ctrl+Y)"
+                            AutomationProperties.Name="Redo">
+                            <FontIcon Glyph="&#xE7A6;" FontSize="14" />
+                        </Button>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Right: Search, Read Aloud, Caret Browsing, Dark Inversion, Security, More -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <Button
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        Command="{x:Bind ViewModel.OpenSearchCommand, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                        ToolTipService.ToolTip="Find in document (Ctrl+F)"
+                        AutomationProperties.Name="Find in document">
+                        <FontIcon Glyph="&#xE721;" FontSize="14" />
+                    </Button>
+
+                    <Button
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        Command="{x:Bind ViewModel.ToggleReadAloudCommand, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                        ToolTipService.ToolTip="Read aloud (Ctrl+Shift+U)"
+                        AutomationProperties.Name="Read aloud">
+                        <FontIcon Glyph="&#xE767;" FontSize="15" />
+                    </Button>
+
+                    <ToggleButton
+                        x:Name="CaretBrowsingToggle"
+                        Style="{StaticResource ToolbarToggleButtonStyle}"
+                        IsChecked="{x:Bind ViewModel.IsCaretBrowsingEnabled, Mode=TwoWay}"
+                        IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                        ToolTipService.ToolTip="Caret browsing (F7)"
+                        AutomationProperties.Name="Toggle caret browsing">
+                        <FontIcon Glyph="&#xE8C1;" FontSize="15" />
+                    </ToggleButton>
+
+                    <ToggleButton
+                        Style="{StaticResource ToolbarToggleButtonStyle}"
+                        IsChecked="{x:Bind ViewModel.DarkModePageInversion, Mode=TwoWay}"
+                        IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                        ToolTipService.ToolTip="Dark mode page inversion"
+                        AutomationProperties.Name="Toggle dark mode page inversion">
+                        <FontIcon Glyph="&#xE708;" FontSize="14" />
+                    </ToggleButton>
+
+                    <Button
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        Command="{x:Bind ViewModel.ShowSignaturesCommand, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.SignatureBadgeSummary, Mode=OneWay}"
+                        AutomationProperties.Name="Digital signatures and permissions">
+                        <FontIcon Glyph="&#xE72E;" FontSize="14" />
+                    </Button>
+
+                    <Button
+                        x:Name="FullscreenButton"
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        Click="OnToggleFullscreenClick"
+                        ToolTipService.ToolTip="Full screen (Ctrl+F11 / F11)"
+                        AutomationProperties.Name="Toggle full screen">
+                        <FontIcon x:Name="FullscreenButtonIcon" Glyph="&#xE740;" FontSize="14" />
+                    </Button>
+
+                    <Button
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        ToolTipService.ToolTip="View, theme &amp; toolbar options"
+                        AutomationProperties.Name="More options">
+                        <FontIcon Glyph="&#xE712;" FontSize="14" />
+                        <Button.Flyout>
+                            <MenuFlyout ShouldConstrainToRootBounds="False" MenuFlyoutPresenterStyle="{StaticResource AcrylicMenuFlyoutPresenterStyle}">
+                                <MenuFlyout.SystemBackdrop>
+                                    <DesktopAcrylicBackdrop />
+                                </MenuFlyout.SystemBackdrop>
+                                <ToggleMenuFlyoutItem x:Name="PinToolbarMenuItem" Text="Pin toolbar" IsChecked="True" Click="OnTogglePinToolbarClick" />
+                                <MenuFlyoutItem x:Name="FullscreenMenuItem" Text="Full screen (Ctrl+F11 / F11)" Click="OnToggleFullscreenClick" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutSubItem Text="App theme">
+                                    <MenuFlyoutItem Text="Use system setting" Click="OnAppThemeClick" Tag="System" />
+                                    <MenuFlyoutItem Text="Light" Click="OnAppThemeClick" Tag="Light" />
+                                    <MenuFlyoutItem Text="Dark" Click="OnAppThemeClick" Tag="Dark" />
+                                </MenuFlyoutSubItem>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Caret Browsing TeachingTip -->
+        <TeachingTip
+            x:Name="CaretBrowsingTip"
+            Target="{x:Bind CaretBrowsingToggle}"
+            IsOpen="{x:Bind ViewModel.IsCaretTeachingTipOpen, Mode=TwoWay}"
+            Title="Caret browsing is on"
+            Subtitle="Use Arrow keys to move the text cursor, Shift + Arrows to select text, and Enter to open links. Press F7 anytime to turn off." />
+
+        <!-- Main Body: SplitView (TOC / Thumbnails / Signatures) + Document Viewport -->
+        <SplitView
+            Grid.Row="1"
+            IsPaneOpen="{x:Bind ViewModel.IsPaneOpen, Mode=TwoWay}"
+            DisplayMode="Inline"
+            OpenPaneLength="296"
+            PaneBackground="{ThemeResource LayerFillColorDefaultBrush}">
+
+            <SplitView.Pane>
+                <Grid BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,1,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Section Switcher -->
+                    <Grid Grid.Row="0" Padding="8" ColumnSpacing="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" HorizontalAlignment="Stretch" Content="Contents" Click="OnSelectBookmarksPaneClick" />
+                        <Button Grid.Column="1" HorizontalAlignment="Stretch" Content="Pages" Click="OnSelectThumbnailsPaneClick" />
+                        <Button Grid.Column="2" HorizontalAlignment="Stretch" Content="Security" Click="OnSelectSignaturesPaneClick" />
+                    </Grid>
+
+                    <!-- 1. Table of Contents (Bookmarks) -->
+                    <Grid Grid.Row="1" x:Name="BookmarksPane">
+                        <TreeView
+                            x:Name="BookmarksTree"
+                            CanDragItems="False"
+                            CanReorderItems="False"
+                            ItemsSource="{x:Bind ViewModel.Bookmarks, Mode=OneWay}"
+                            ItemInvoked="OnBookmarkInvoked"
+                            Padding="4">
+                            <TreeView.ItemTemplate>
+                                <DataTemplate x:DataType="models:BookmarkItem">
+                                    <TreeViewItem
+                                        ItemsSource="{x:Bind Children}"
+                                        Content="{x:Bind Title}"
+                                        AutomationProperties.Name="{x:Bind Title}" />
+                                </DataTemplate>
+                            </TreeView.ItemTemplate>
+                        </TreeView>
+                        <TextBlock
+                            Text="This document has no bookmarks."
+                            Visibility="{x:Bind ViewModel.HasBookmarks, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Opacity="0.65"
+                            TextWrapping="Wrap"
+                            Margin="20" />
+                    </Grid>
+
+                    <!-- 2. Lazy-loaded Page Thumbnails -->
+                    <ListView
+                        Grid.Row="1"
+                        x:Name="ThumbnailsList"
+                        CanDragItems="False"
+                        CanReorderItems="False"
+                        Visibility="Collapsed"
+                        ItemsSource="{x:Bind ViewModel.PageIndices, Mode=OneWay}"
+                        SelectionChanged="OnThumbnailSelectionChanged"
+                        ContainerContentChanging="OnThumbnailContainerChanging"
+                        Padding="8">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="x:Int32">
+                                <StackPanel Spacing="4" Padding="6" HorizontalAlignment="Center">
+                                    <Border
+                                        Width="148"
+                                        Height="196"
+                                        Background="White"
+                                        CornerRadius="4"
+                                        BorderThickness="1"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                        <Image Stretch="Uniform" />
+                                    </Border>
+                                    <TextBlock HorizontalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+
+                    <!-- 3. Security & Digital Signatures -->
+                    <ScrollViewer Grid.Row="1" x:Name="SignaturesPane" Visibility="Collapsed" Padding="12">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="Security &amp; Permissions" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <Border CornerRadius="6" Padding="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
+                                        <Run Text="Print: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanPrint), Mode=OneWay}" />
+                                    </TextBlock>
+                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
+                                        <Run Text="Copy text: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanCopyText), Mode=OneWay}" />
+                                    </TextBlock>
+                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
+                                        <Run Text="Annotate: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanAnnotate), Mode=OneWay}" />
+                                    </TextBlock>
+                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
+                                        <Run Text="Fill forms: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanFillForms), Mode=OneWay}" />
+                                    </TextBlock>
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock Text="Digital Signatures" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,6,0,0" />
+                            <TextBlock
+                                Text="{x:Bind ViewModel.SignatureBadgeSummary, Mode=OneWay}"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                Opacity="0.8" />
+                            <Button Content="Inspect signature details..." Command="{x:Bind ViewModel.ShowSignaturesCommand, Mode=OneWay}" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </SplitView.Pane>
+
+            <!-- Document Viewport + Floating Bars + Empty State -->
+            <SplitView.Content>
+                <Grid
+                    x:Name="ViewportContainer"
+                    PointerMoved="OnViewportPointerMoved"
+                    SizeChanged="OnViewportSizeChanged">
+
+                    <!-- Empty / Welcome Landing State -->
+                    <StackPanel
+                        Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Spacing="16"
+                        MaxWidth="460">
+                        <Border
+                            Width="76"
+                            Height="76"
+                            CornerRadius="16"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            HorizontalAlignment="Center">
+                            <Border.Shadow>
+                                <ThemeShadow />
+                            </Border.Shadow>
+                            <Image
+                                x:Name="WelcomeAppIcon"
+                                Width="48"
+                                Height="48"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock
+                            Text="PDF Reader"
+                            Style="{StaticResource TitleTextBlockStyle}"
+                            HorizontalAlignment="Center" />
+                        <TextBlock
+                            Text="Open a PDF file or drag and drop one into this window to view, highlight, add text notes, fill forms, verify signatures, or read aloud."
+                            TextWrapping="Wrap"
+                            TextAlignment="Center"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Button
+                            Style="{StaticResource AccentButtonStyle}"
+                            HorizontalAlignment="Center"
+                            Padding="22,10"
+                            CornerRadius="6"
+                            Command="{x:Bind ViewModel.OpenFileCommand, Mode=OneWay}"
+                            Content="Open PDF file..." />
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Opacity="0.8">
+                            <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <TextBlock Text="Ctrl+O  Open" Style="{StaticResource CaptionTextBlockStyle}" />
+                            </Border>
+                            <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <TextBlock Text="Ctrl+F  Find" Style="{StaticResource CaptionTextBlockStyle}" />
+                            </Border>
+                            <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <TextBlock Text="Ctrl+F11  Full screen" Style="{StaticResource CaptionTextBlockStyle}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock
+                            Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullOrEmptyToVisibility}}"
+                            Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                            TextWrapping="Wrap"
+                            TextAlignment="Center" />
+                    </StackPanel>
+
+                    <!-- Smooth-Scrolling Virtualized PDF ScrollViewer -->
+                    <ScrollViewer
+                        x:Name="DocumentScrollViewer"
+                        Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"
+                        Background="{ThemeResource LayerFillColorAltBrush}"
+                        HorizontalScrollMode="Enabled"
+                        VerticalScrollMode="Enabled"
+                        HorizontalScrollBarVisibility="Auto"
+                        VerticalScrollBarVisibility="Auto"
+                        IsScrollInertiaEnabled="True"
+                        ZoomMode="Disabled"
+                        ViewChanged="OnDocumentScrollChanged"
+                        PointerWheelChanged="OnDocumentPointerWheelChanged"
+                        ManipulationMode="Scale,System"
+                        ManipulationDelta="OnDocumentManipulationDelta">
+                        <Canvas
+                            x:Name="PagesHostCanvas"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Top" />
+                    </ScrollViewer>
+
+                    <!-- Floating Acrylic Find Bar (Ctrl+F) -->
+                    <Border
+                        x:Name="FindBar"
+                        Visibility="{x:Bind ViewModel.IsSearchOpen, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        Margin="0,12,24,0"
+                        Padding="10,8"
+                        CornerRadius="8"
+                        BorderThickness="1"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBox
+                                x:Name="SearchInputBox"
+                                Width="220"
+                                PlaceholderText="Find in document"
+                                Text="{x:Bind ViewModel.SearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                KeyDown="OnSearchBoxKeyDown"
+                                AutomationProperties.Name="Search query" />
+                            <TextBlock
+                                Text="{x:Bind ViewModel.SearchCountText, Mode=OneWay}"
+                                MinWidth="46"
+                                TextAlignment="Center"
+                                VerticalAlignment="Center"
+                                Style="{StaticResource CaptionTextBlockStyle}" />
+                            <ToggleButton
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                IsChecked="{x:Bind ViewModel.MatchCase, Mode=TwoWay}"
+                                ToolTipService.ToolTip="Match case"
+                                AutomationProperties.Name="Match case">
+                                <TextBlock Text="Aa" FontWeight="SemiBold" FontSize="12" />
+                            </ToggleButton>
+                            <Button
+                                Style="{StaticResource ToolbarIconButtonStyle}"
+                                Command="{x:Bind ViewModel.PreviousSearchMatchCommand, Mode=OneWay}"
+                                ToolTipService.ToolTip="Previous match (Shift+Enter)"
+                                AutomationProperties.Name="Previous match">
+                                <FontIcon Glyph="&#xE70E;" FontSize="12" />
+                            </Button>
+                            <Button
+                                Style="{StaticResource ToolbarIconButtonStyle}"
+                                Command="{x:Bind ViewModel.NextSearchMatchCommand, Mode=OneWay}"
+                                ToolTipService.ToolTip="Next match (Enter)"
+                                AutomationProperties.Name="Next match">
+                                <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                            </Button>
+                            <Button
+                                Style="{StaticResource ToolbarIconButtonStyle}"
+                                Command="{x:Bind ViewModel.CloseSearchCommand, Mode=OneWay}"
+                                ToolTipService.ToolTip="Close (Esc)"
+                                AutomationProperties.Name="Close search">
+                                <FontIcon Glyph="&#xE711;" FontSize="12" />
+                            </Button>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Floating Acrylic Read Aloud Bar -->
+                    <controls:ReadAloudBar
+                        x:Name="ReadAloudControl"
+                        Visibility="{x:Bind ViewModel.ReadAloud.IsActive, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Top"
+                        Margin="0,12,0,0" />
+
+                    <!-- Active Annotation Tool Hint Pill -->
+                    <Border
+                        x:Name="ActiveToolHintBanner"
+                        Visibility="Collapsed"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Bottom"
+                        Margin="0,0,0,16"
+                        Padding="12,6"
+                        CornerRadius="16"
+                        BorderThickness="1"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock
+                                x:Name="ActiveToolHintText"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                VerticalAlignment="Center" />
+                            <Button
+                                Content="Done"
+                                Padding="8,2"
+                                MinHeight="24"
+                                CornerRadius="10"
+                                FontSize="11"
+                                Click="OnExitToolModeClick" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Floating Fullscreen Exit Pill -->
+                    <Border
+                        x:Name="FullscreenOverlayPill"
+                        Visibility="Collapsed"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Top"
+                        Margin="0,14,0,0"
+                        Padding="14,7"
+                        CornerRadius="18"
+                        BorderThickness="1"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE740;" FontSize="13" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                            <TextBlock
+                                Text="Full screen  ·  Move pointer to top for toolbar  ·  Press Esc or Ctrl+F11 to exit"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                VerticalAlignment="Center" />
+                            <Button
+                                Content="Exit"
+                                Padding="10,3"
+                                MinHeight="24"
+                                CornerRadius="11"
+                                FontSize="11"
+                                Click="OnToggleFullscreenClick" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Loading Progress Overlay -->
+                    <ProgressBar
+                        IsIndeterminate="True"
+                        Visibility="{x:Bind ViewModel.IsLoading, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"
+                        VerticalAlignment="Top"
+                        HorizontalAlignment="Stretch" />
+                </Grid>
+            </SplitView.Content>
+        </SplitView>
+    </Grid>
+</UserControl>

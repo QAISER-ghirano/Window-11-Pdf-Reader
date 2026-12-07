@@ -1,0 +1,22 @@
+# Build outputs & intermediate artifacts
+[Bb]in/
+[Oo]bj/
+dist/
+release/
+AppPackages/
+BundleArtifacts/
+
+# IDE & OS files
+.vs/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Crash / diagnostic logs
+*.log
+*.tmp

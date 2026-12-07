@@ -1,0 +1,912 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using PdfReader.Core.Models;
+using PdfReader.Core.Pdfium;
+using PdfReader.Core.Services;
+using System.Collections.ObjectModel;
+
+namespace PdfReader.App.ViewModels;
+
+public enum NavigationPaneSection
+{
+    Bookmarks = 0,
+    Thumbnails = 1,
+    Signatures = 2
+}
+
+public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
+{
+    private PdfDocumentSession? _session;
+    private PageRenderCache? _renderCache;
+    private readonly UndoRedoManager _undoRedo = new();
+    private readonly Dictionary<int, List<PdfAnnotationModel>> _pageAnnotations = new();
+    private readonly HashSet<int> _loadedAnnotationPages = new();
+    private readonly Dictionary<int, List<PdfFormFieldModel>> _pageFormFields = new();
+    private CancellationTokenSource? _searchCts;
+    private bool _disposed;
+
+    public Guid TabId { get; } = Guid.NewGuid();
+
+    public UndoRedoManager UndoRedo => _undoRedo;
+    public ReadAloudViewModel ReadAloud { get; } = new();
+
+    public PdfDocumentSession? Session => _session;
+    public PageRenderCache? RenderCache => _renderCache;
+
+    [ObservableProperty]
+    private string? _filePath;
+
+    [ObservableProperty]
+    private string _documentTitle = "New Tab";
+
+    [ObservableProperty]
+    private bool _hasDocument;
+
+    [ObservableProperty]
+    private bool _isLoading;
+
+    [ObservableProperty]
+    private string? _errorMessage;
+
+    [ObservableProperty]
+    private bool _hasUnsavedChanges;
+
+    [ObservableProperty]
+    private int _currentPage = 1;
+
+    [ObservableProperty]
+    private int _totalPages;
+
+    [ObservableProperty]
+    private PageViewMode _viewMode = PageViewMode.SinglePage;
+
+    [ObservableProperty]
+    private ZoomMode _zoomMode = ZoomMode.FitToWidth;
+
+    [ObservableProperty]
+    private double _zoomFactor = 1.0;
+
+    [ObservableProperty]
+    private int _userRotationDeltaDegrees;
+
+    [ObservableProperty]
+    private bool _persistRotationOnSave = true;
+
+    [ObservableProperty]
+    private bool _darkModePageInversion;
+
+    [ObservableProperty]
+    private bool _isPaneOpen;
+
+    [ObservableProperty]
+    private NavigationPaneSection _selectedPaneSection = NavigationPaneSection.Bookmarks;
+
+    [ObservableProperty]
+    private bool _isSearchOpen;
+
+    [ObservableProperty]
+    private string _searchQuery = string.Empty;
+
+    [ObservableProperty]
+    private bool _matchCase;
+
+    [ObservableProperty]
+    private int _activeMatchIndex = -1;
+
+    [ObservableProperty]
+    private bool _isCaretBrowsingEnabled;
+
+    [ObservableProperty]
+    private bool _isCaretTeachingTipOpen;
+
+    [ObservableProperty]
+    private PdfAnnotationTool _activeTool = PdfAnnotationTool.Cursor;
+
+    [ObservableProperty]
+    private PdfAnnotationColor _highlightColor = PdfAnnotationColor.Yellow;
+
+    [ObservableProperty]
+    private double _highlightOpacity = 0.45;
+
+    [ObservableProperty]
+    private PdfAnnotationColor _inkColor = PdfAnnotationColor.InkBlue;
+
+    [ObservableProperty]
+    private double _inkStrokeWidth = 3.0;
+
+    [ObservableProperty]
+    private double _freeTextFontSize = 14.0;
+
+    [ObservableProperty]
+    private PdfAnnotationColor _freeTextColor = PdfAnnotationColor.InkBlack;
+
+    [ObservableProperty]
+    private double _freeTextLineSpacing = 1.25;
+
+    [ObservableProperty]
+    private DocumentPermissions _permissions = DocumentPermissions.Unrestricted;
+
+    [ObservableProperty]
+    private int _documentRevision;
+
+    [ObservableProperty]
+    private bool _canUndo;
+
+    [ObservableProperty]
+    private bool _canRedo;
+
+    [ObservableProperty]
+    private CaretPosition? _activeCaret;
+
+    public ObservableCollection<BookmarkItem> Bookmarks { get; } = new();
+    public ObservableCollection<int> PageIndices { get; } = new();
+    public ObservableCollection<SearchMatch> SearchMatches { get; } = new();
+    public ObservableCollection<DigitalSignatureInfo> Signatures { get; } = new();
+
+    public string TabHeaderText => HasUnsavedChanges ? $"{DocumentTitle} •" : DocumentTitle;
+    public string ZoomPercentText => $"{Math.Round(ZoomFactor * 100)}%";
+    public bool HasBookmarks => Bookmarks.Count > 0;
+    public bool HasSignatures => Signatures.Count > 0;
+
+    public string SearchCountText =>
+        SearchMatches.Count == 0
+            ? (string.IsNullOrWhiteSpace(SearchQuery) ? string.Empty : "0 / 0")
+            : $"{ActiveMatchIndex + 1} / {SearchMatches.Count}";
+
+    public string SignatureBadgeSummary
+    {
+        get
+        {
+            if (Signatures.Count == 0)
+            {
+                return "Unsigned";
+            }
+
+            if (Signatures.Any(s => s.Status == SignatureVerificationStatus.InvalidTampered))
+            {
+                return "Invalid signature";
+            }
+
+            if (Signatures.All(s => s.Status == SignatureVerificationStatus.Valid))
+            {
+                return Signatures.Count == 1 ? "Signed (Valid)" : $"{Signatures.Count} Signatures (Valid)";
+            }
+
+            return $"{Signatures.Count} Signature(s)";
+        }
+    }
+
+    public bool CanAnnotate => HasDocument && Permissions.CanAnnotate;
+    public bool CanFillForms => HasDocument && Permissions.CanFillForms;
+    public bool CanPrint => HasDocument && Permissions.CanPrint;
+    public bool CanCopyText => HasDocument && Permissions.CanCopyText;
+
+    public event EventHandler<int>? ScrollToPageRequested;
+    public event EventHandler<SearchMatch>? NavigateToSearchMatchRequested;
+    public event EventHandler? ViewportRefreshRequested;
+    public event EventHandler<int>? PageOverlayChanged;
+    public event EventHandler? OpenFileRequested;
+    public event EventHandler? SaveRequested;
+    public event EventHandler? SaveAsRequested;
+    public event EventHandler? PrintRequested;
+    public event EventHandler? ReadAloudRequested;
+    public event EventHandler? SignatureDialogRequested;
+    public event EventHandler? FocusSearchBoxRequested;
+
+    public PdfTabViewModel()
+    {
+        _undoRedo.StateChanged += (_, _) =>
+        {
+            CanUndo = _undoRedo.CanUndo;
+            CanRedo = _undoRedo.CanRedo;
+        };
+    }
+
+    partial void OnDocumentTitleChanged(string value) => OnPropertyChanged(nameof(TabHeaderText));
+    partial void OnHasUnsavedChangesChanged(bool value) => OnPropertyChanged(nameof(TabHeaderText));
+    partial void OnZoomFactorChanged(double value) => OnPropertyChanged(nameof(ZoomPercentText));
+    partial void OnActiveMatchIndexChanged(int value) => OnPropertyChanged(nameof(SearchCountText));
+    partial void OnSearchQueryChanged(string value)
+    {
+        OnPropertyChanged(nameof(SearchCountText));
+        _ = RunSearchAsync();
+    }
+    partial void OnMatchCaseChanged(bool value) => _ = RunSearchAsync();
+
+    partial void OnUserRotationDeltaDegreesChanged(int value)
+    {
+        if (PersistRotationOnSave && HasDocument)
+        {
+            HasUnsavedChanges = true;
+        }
+        ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    partial void OnDarkModePageInversionChanged(bool value) =>
+        ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+
+    partial void OnViewModeChanged(PageViewMode value) =>
+        ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+
+    partial void OnIsCaretBrowsingEnabledChanged(bool value)
+    {
+        if (value)
+        {
+            IsCaretTeachingTipOpen = true;
+            if (HasDocument && ActiveCaret is null)
+            {
+                ActiveCaret = new CaretPosition(Math.Clamp(CurrentPage - 1, 0, Math.Max(0, TotalPages - 1)), 0, default);
+            }
+        }
+        else
+        {
+            ActiveCaret = null;
+        }
+        PageOverlayChanged?.Invoke(this, Math.Clamp(CurrentPage - 1, 0, Math.Max(0, TotalPages - 1)));
+    }
+
+    public async Task LoadDocumentAsync(
+        string filePath,
+        Func<bool, Task<string?>> passwordPromptCallback,
+        CancellationToken cancellationToken = default)
+    {
+        IsLoading = true;
+        ErrorMessage = null;
+
+        try
+        {
+            byte[] fileBytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
+            PdfDocumentSession? session = null;
+            string? password = null;
+            bool isRetry = false;
+
+            while (session is null)
+            {
+                try
+                {
+                    session = await PdfDocumentSession.OpenAsync(fileBytes, filePath, password, cancellationToken);
+                }
+                catch (PdfPasswordRequiredException)
+                {
+                    password = await passwordPromptCallback(isRetry);
+                    if (password is null)
+                    {
+                        if (!HasDocument)
+                        {
+                            ErrorMessage = "Opening cancelled because a password is required.";
+                        }
+                        return;
+                    }
+                    isRetry = true;
+                }
+            }
+
+            UnloadCurrentSession();
+
+            _session = session;
+            _renderCache = new PageRenderCache(session);
+            FilePath = filePath;
+            DocumentTitle = Path.GetFileName(filePath);
+            TotalPages = session.PageCount;
+            CurrentPage = 1;
+            UserRotationDeltaDegrees = 0;
+            HasUnsavedChanges = false;
+            HasDocument = true;
+            Permissions = session.Permissions;
+            _undoRedo.Clear();
+
+            Bookmarks.Clear();
+            foreach (BookmarkItem bm in session.Bookmarks)
+            {
+                Bookmarks.Add(bm);
+            }
+            OnPropertyChanged(nameof(HasBookmarks));
+
+            PageIndices.Clear();
+            for (int i = 0; i < session.PageCount; i++)
+            {
+                PageIndices.Add(i);
+            }
+
+            IReadOnlyList<DigitalSignatureInfo> sigs = await PdfSignatureVerifier.VerifyDocumentSignaturesAsync(session, cancellationToken);
+            Signatures.Clear();
+            foreach (DigitalSignatureInfo sig in sigs)
+            {
+                Signatures.Add(sig);
+            }
+            OnPropertyChanged(nameof(HasSignatures));
+            OnPropertyChanged(nameof(SignatureBadgeSummary));
+            OnPropertyChanged(nameof(CanAnnotate));
+            OnPropertyChanged(nameof(CanFillForms));
+            OnPropertyChanged(nameof(CanPrint));
+            OnPropertyChanged(nameof(CanCopyText));
+
+            DocumentRevision++;
+            ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled open
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    public async Task<List<PdfAnnotationModel>> GetPageAnnotationsAsync(int pageIndex, CancellationToken ct = default)
+    {
+        if (_session is null)
+        {
+            return new List<PdfAnnotationModel>();
+        }
+
+        if (!_loadedAnnotationPages.Contains(pageIndex))
+        {
+            List<PdfAnnotationModel> loaded = await _session.GetAnnotationsAsync(pageIndex, ct);
+            _loadedAnnotationPages.Add(pageIndex);
+
+            if (_pageAnnotations.TryGetValue(pageIndex, out List<PdfAnnotationModel>? existing))
+            {
+                loaded.AddRange(existing);
+                _pageAnnotations[pageIndex] = loaded;
+            }
+            else
+            {
+                _pageAnnotations[pageIndex] = loaded;
+            }
+        }
+
+        return _pageAnnotations[pageIndex].Where(a => !a.IsDeleted).ToList();
+    }
+
+    public async Task<List<PdfFormFieldModel>> GetPageFormFieldsAsync(int pageIndex, CancellationToken ct = default)
+    {
+        if (_session is null)
+        {
+            return new List<PdfFormFieldModel>();
+        }
+
+        if (!_pageFormFields.TryGetValue(pageIndex, out List<PdfFormFieldModel>? list))
+        {
+            list = await _session.GetFormFieldsAsync(pageIndex, ct);
+            _pageFormFields[pageIndex] = list;
+        }
+
+        return list;
+    }
+
+    public void AddAnnotationWithUndo(PdfAnnotationModel annotation)
+    {
+        if (!CanAnnotate)
+        {
+            return;
+        }
+
+        int pageIdx = annotation.PageIndex;
+        if (!_pageAnnotations.TryGetValue(pageIdx, out List<PdfAnnotationModel>? list))
+        {
+            list = new List<PdfAnnotationModel>();
+            _pageAnnotations[pageIdx] = list;
+        }
+
+        var action = new DelegateUndoAction(
+            $"Add {annotation.GetType().Name.Replace("AnnotationModel", string.Empty)}",
+            () =>
+            {
+                annotation.IsDeleted = false;
+                if (!list.Contains(annotation))
+                {
+                    list.Add(annotation);
+                }
+                MarkDirtyAndNotifyPage(pageIdx);
+            },
+            () =>
+            {
+                annotation.IsDeleted = true;
+                MarkDirtyAndNotifyPage(pageIdx);
+            });
+
+        _undoRedo.RecordAndExecute(action);
+    }
+
+    public void DeleteAnnotationWithUndo(PdfAnnotationModel annotation)
+    {
+        if (!CanAnnotate || annotation.IsDeleted)
+        {
+            return;
+        }
+
+        int pageIdx = annotation.PageIndex;
+        var action = new DelegateUndoAction(
+            "Erase annotation",
+            () =>
+            {
+                annotation.IsDeleted = true;
+                MarkDirtyAndNotifyPage(pageIdx);
+            },
+            () =>
+            {
+                annotation.IsDeleted = false;
+                MarkDirtyAndNotifyPage(pageIdx);
+            });
+
+        _undoRedo.RecordAndExecute(action);
+    }
+
+    public void UpdateFreeTextWithUndo(FreeTextAnnotationModel model, PdfRect oldBounds, PdfRect newBounds, string oldText, string newText) =>
+        RecordFreeTextEditWithUndo(model, oldBounds, newBounds, oldText, newText, notifyOnInitialExecute: true);
+
+    public void RecordFreeTextEditWithUndo(
+        FreeTextAnnotationModel model,
+        PdfRect oldBounds,
+        PdfRect newBounds,
+        string oldText,
+        string newText,
+        bool notifyOnInitialExecute = false)
+    {
+        if (!CanAnnotate)
+        {
+            return;
+        }
+
+        if (oldBounds == newBounds && oldText == newText)
+        {
+            return;
+        }
+
+        int pageIdx = model.PageIndex;
+        bool isInitialExecute = true;
+        var action = new DelegateUndoAction(
+            "Edit text box",
+            () =>
+            {
+                model.Bounds = newBounds;
+                model.Text = newText;
+                model.IsModified = true;
+                if (isInitialExecute && !notifyOnInitialExecute)
+                {
+                    isInitialExecute = false;
+                    HasUnsavedChanges = true;
+                }
+                else
+                {
+                    isInitialExecute = false;
+                    MarkDirtyAndNotifyPage(pageIdx);
+                }
+            },
+            () =>
+            {
+                model.Bounds = oldBounds;
+                model.Text = oldText;
+                model.IsModified = true;
+                MarkDirtyAndNotifyPage(pageIdx);
+            });
+
+        _undoRedo.RecordAndExecute(action);
+    }
+
+    public void UpdateFreeTextStyle(FreeTextAnnotationModel model, double newFontSize, PdfAnnotationColor newColor, double newLineSpacing)
+    {
+        if (!CanAnnotate)
+        {
+            return;
+        }
+
+        double oldFontSize = model.FontSize;
+        PdfAnnotationColor oldColor = model.TextColor;
+        double oldSpacing = model.LineSpacing;
+        if (Math.Abs(oldFontSize - newFontSize) < 0.01 &&
+            oldColor == newColor &&
+            Math.Abs(oldSpacing - newLineSpacing) < 0.01)
+        {
+            return;
+        }
+
+        int pageIdx = model.PageIndex;
+        bool isInitialExecute = true;
+        var action = new DelegateUndoAction(
+            "Style text box",
+            () =>
+            {
+                model.FontSize = newFontSize;
+                model.TextColor = newColor;
+                model.LineSpacing = newLineSpacing;
+                model.IsModified = true;
+                if (isInitialExecute)
+                {
+                    isInitialExecute = false;
+                    HasUnsavedChanges = true;
+                }
+                else
+                {
+                    MarkDirtyAndNotifyPage(pageIdx);
+                }
+            },
+            () =>
+            {
+                model.FontSize = oldFontSize;
+                model.TextColor = oldColor;
+                model.LineSpacing = oldSpacing;
+                model.IsModified = true;
+                MarkDirtyAndNotifyPage(pageIdx);
+            });
+
+        _undoRedo.RecordAndExecute(action);
+    }
+
+    public void MarkUnsavedWithoutRedraw() => HasUnsavedChanges = true;
+
+    public void RecordFormFieldEdit(PdfFormFieldModel field, string oldValue, bool oldChecked, int oldSelectedIndex, string newValue, bool newChecked, int newSelectedIndex)
+    {
+        if (!CanFillForms)
+        {
+            return;
+        }
+
+        if (oldValue == newValue && oldChecked == newChecked && oldSelectedIndex == newSelectedIndex)
+        {
+            return;
+        }
+
+        int pageIdx = field.PageIndex;
+        var action = new DelegateUndoAction(
+            $"Edit {field.AccessibleLabel}",
+            () =>
+            {
+                field.Value = newValue;
+                field.IsChecked = newChecked;
+                field.SelectedOptionIndex = newSelectedIndex;
+                field.IsDirty = true;
+                MarkDirtyAndNotifyPage(pageIdx);
+            },
+            () =>
+            {
+                field.Value = oldValue;
+                field.IsChecked = oldChecked;
+                field.SelectedOptionIndex = oldSelectedIndex;
+                field.IsDirty = true;
+                MarkDirtyAndNotifyPage(pageIdx);
+            });
+
+        _undoRedo.RecordAndExecute(action);
+    }
+
+    public void MarkDirtyAndNotifyPage(int pageIndex)
+    {
+        HasUnsavedChanges = true;
+        PageOverlayChanged?.Invoke(this, pageIndex);
+    }
+
+    public async Task<bool> SaveToPathAsync(string targetPath, CancellationToken ct = default)
+    {
+        if (_session is null)
+        {
+            return false;
+        }
+
+        IsLoading = true;
+        ErrorMessage = null;
+        try
+        {
+            int rotationToPersist = PersistRotationOnSave ? UserRotationDeltaDegrees : 0;
+            await PdfAnnotationSerializer.SaveDocumentAsync(
+                _session,
+                targetPath,
+                _pageAnnotations,
+                _pageFormFields,
+                rotationToPersist,
+                ct);
+
+            FilePath = targetPath;
+            DocumentTitle = Path.GetFileName(targetPath);
+            HasUnsavedChanges = false;
+            if (rotationToPersist != 0)
+            {
+                UserRotationDeltaDegrees = 0;
+            }
+
+            // Refresh cached annotations/forms & invalidate rendered pages
+            _pageAnnotations.Clear();
+            _loadedAnnotationPages.Clear();
+            _pageFormFields.Clear();
+            _renderCache?.InvalidateAll();
+            _undoRedo.Clear();
+            DocumentRevision++;
+            ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Failed to save PDF: {ex.Message}";
+            return false;
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    public async Task RunSearchAsync()
+    {
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        _searchCts = null;
+
+        SearchMatches.Clear();
+        ActiveMatchIndex = -1;
+        OnPropertyChanged(nameof(SearchCountText));
+
+        if (_session is null || string.IsNullOrWhiteSpace(SearchQuery))
+        {
+            ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+
+        try
+        {
+            await Task.Delay(140, cts.Token);
+            IReadOnlyList<SearchMatch> results = await PdfSearchEngine.SearchAsync(
+                _session,
+                SearchQuery,
+                MatchCase,
+                cts.Token);
+
+            if (cts.Token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            foreach (SearchMatch match in results)
+            {
+                SearchMatches.Add(match);
+            }
+
+            if (SearchMatches.Count > 0)
+            {
+                // Pick first match on or after current page
+                int firstOnOrAfter = -1;
+                for (int i = 0; i < SearchMatches.Count; i++)
+                {
+                    if (SearchMatches[i].PageIndex >= CurrentPage - 1)
+                    {
+                        firstOnOrAfter = i;
+                        break;
+                    }
+                }
+                ActiveMatchIndex = firstOnOrAfter >= 0 ? firstOnOrAfter : 0;
+                NavigateToSearchMatchRequested?.Invoke(this, SearchMatches[ActiveMatchIndex]);
+            }
+
+            OnPropertyChanged(nameof(SearchCountText));
+            ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer search query
+        }
+    }
+
+    public IReadOnlyList<SearchMatch> GetMatchesForPage(int pageIndex) =>
+        SearchMatches.Where(m => m.PageIndex == pageIndex).ToList();
+
+    public SearchMatch? ActiveMatch =>
+        ActiveMatchIndex >= 0 && ActiveMatchIndex < SearchMatches.Count
+            ? SearchMatches[ActiveMatchIndex]
+            : null;
+
+    [RelayCommand]
+    private void OpenFile() => OpenFileRequested?.Invoke(this, EventArgs.Empty);
+
+    [RelayCommand]
+    private void Save() => SaveRequested?.Invoke(this, EventArgs.Empty);
+
+    [RelayCommand]
+    private void SaveAs() => SaveAsRequested?.Invoke(this, EventArgs.Empty);
+
+    [RelayCommand]
+    private void Print() => PrintRequested?.Invoke(this, EventArgs.Empty);
+
+    [RelayCommand]
+    private void ToggleReadAloud() => ReadAloudRequested?.Invoke(this, EventArgs.Empty);
+
+    [RelayCommand]
+    private void ShowSignatures() => SignatureDialogRequested?.Invoke(this, EventArgs.Empty);
+
+    [RelayCommand]
+    private void ZoomIn()
+    {
+        ZoomMode = ZoomMode.Custom;
+        ZoomFactor = Math.Clamp(Math.Round((ZoomFactor + 0.15) * 20.0) / 20.0, 0.25, 4.0);
+        ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void ZoomOut()
+    {
+        ZoomMode = ZoomMode.Custom;
+        ZoomFactor = Math.Clamp(Math.Round((ZoomFactor - 0.15) * 20.0) / 20.0, 0.25, 4.0);
+        ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void ResetZoom()
+    {
+        ZoomMode = ZoomMode.Custom;
+        ZoomFactor = 1.0;
+        ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void SetZoomPercent(string? percentText)
+    {
+        if (string.IsNullOrWhiteSpace(percentText))
+        {
+            return;
+        }
+
+        string clean = percentText.Trim().TrimEnd('%');
+        if (double.TryParse(clean, out double pct))
+        {
+            ZoomMode = ZoomMode.Custom;
+            ZoomFactor = Math.Clamp(pct / 100.0, 0.25, 4.0);
+            ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    [RelayCommand]
+    private void FitToWidth()
+    {
+        ZoomMode = ZoomMode.FitToWidth;
+        ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void FitToPage()
+    {
+        ZoomMode = ZoomMode.FitToPage;
+        ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void RotateClockwise()
+    {
+        UserRotationDeltaDegrees = (UserRotationDeltaDegrees + 90) % 360;
+    }
+
+    [RelayCommand]
+    private void RotateCounterClockwise()
+    {
+        UserRotationDeltaDegrees = (UserRotationDeltaDegrees + 270) % 360;
+    }
+
+    [RelayCommand]
+    private void GoToPage(int pageOneBased)
+    {
+        if (TotalPages <= 0)
+        {
+            return;
+        }
+
+        int clamped = Math.Clamp(pageOneBased, 1, TotalPages);
+        CurrentPage = clamped;
+        ScrollToPageRequested?.Invoke(this, clamped - 1);
+    }
+
+    [RelayCommand]
+    private void PreviousPage() => GoToPage(CurrentPage - 1);
+
+    [RelayCommand]
+    private void NextPage() => GoToPage(CurrentPage + 1);
+
+    [RelayCommand]
+    private void TogglePane(NavigationPaneSection? section)
+    {
+        if (section is { } target)
+        {
+            if (IsPaneOpen && SelectedPaneSection == target)
+            {
+                IsPaneOpen = false;
+            }
+            else
+            {
+                SelectedPaneSection = target;
+                IsPaneOpen = true;
+            }
+        }
+        else
+        {
+            IsPaneOpen = !IsPaneOpen;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenSearch()
+    {
+        IsSearchOpen = true;
+        FocusSearchBoxRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void CloseSearch()
+    {
+        IsSearchOpen = false;
+        SearchQuery = string.Empty;
+    }
+
+    [RelayCommand]
+    private void NextSearchMatch()
+    {
+        if (SearchMatches.Count == 0)
+        {
+            return;
+        }
+
+        ActiveMatchIndex = (ActiveMatchIndex + 1) % SearchMatches.Count;
+        NavigateToSearchMatchRequested?.Invoke(this, SearchMatches[ActiveMatchIndex]);
+    }
+
+    [RelayCommand]
+    private void PreviousSearchMatch()
+    {
+        if (SearchMatches.Count == 0)
+        {
+            return;
+        }
+
+        ActiveMatchIndex = (ActiveMatchIndex - 1 + SearchMatches.Count) % SearchMatches.Count;
+        NavigateToSearchMatchRequested?.Invoke(this, SearchMatches[ActiveMatchIndex]);
+    }
+
+    [RelayCommand]
+    private void SelectTool(PdfAnnotationTool tool)
+    {
+        ActiveTool = ActiveTool == tool && tool != PdfAnnotationTool.Cursor
+            ? PdfAnnotationTool.Cursor
+            : tool;
+    }
+
+    [RelayCommand]
+    private void Undo() => _undoRedo.Undo();
+
+    [RelayCommand]
+    private void Redo() => _undoRedo.Redo();
+
+    [RelayCommand]
+    private void ToggleCaretBrowsing() => IsCaretBrowsingEnabled = !IsCaretBrowsingEnabled;
+
+    [RelayCommand]
+    private void ToggleDarkModeInversion() => DarkModePageInversion = !DarkModePageInversion;
+
+    private void UnloadCurrentSession()
+    {
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        _searchCts = null;
+        _pageAnnotations.Clear();
+        _loadedAnnotationPages.Clear();
+        _pageFormFields.Clear();
+        _renderCache?.Dispose();
+        _renderCache = null;
+        _session?.Dispose();
+        _session = null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        UnloadCurrentSession();
+    }
+}
