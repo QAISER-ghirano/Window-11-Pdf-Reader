@@ -4,6 +4,30 @@ A fast, native **Windows 11 Fluent Design** desktop PDF viewer and editor built 
 
 ---
 
+## Screenshots
+
+### Home UI Library & Automatic Book Indexing
+*Recent & indexed PDF cards with cover previews, library search, pinning, and local cache management for instant reopening of large books.*
+
+![PDF Reader Home Library](docs/screenshots/home-library.png)
+
+### Reader with Floating Quick-Annotation Bar (`1`–`9`) & Zoom Controls
+*Draggable Acrylic floating bar with Select (`1`), 2 Highlighters (`2`–`3`), 2 Pens (`4`–`5`), Eraser (`6`), Rectangle (`7`), Arrow (`8`), Write on PDF (`9`), live indexing status pill, and bottom-right floating zoom bar.*
+
+![PDF Reader Floating Quick-Annotation Bar](docs/screenshots/reader-floating-bar.png)
+
+### Resizable Contents / Bookmarks / Pages / Security Side Pane
+*Drag the divider edge to resize the panel and add, edit, reorder, or remove Table of Contents entries directly.*
+
+![PDF Reader Resizable Editable Contents Sidebar](docs/screenshots/contents-sidebar.png)
+
+### Windows 11 Dark Mode & Dark Mode Page Inversion
+*Native Fluent Dark Theme paired with hue-preserving page inversion for comfortable night reading.*
+
+![PDF Reader Dark Mode Page Inversion](docs/screenshots/dark-mode-reader.png)
+
+---
+
 ## Download & Install
 
 To install on any **Windows 10 / Windows 11 (64-bit)** PC — **no .NET or Windows App Runtime prerequisites required**:

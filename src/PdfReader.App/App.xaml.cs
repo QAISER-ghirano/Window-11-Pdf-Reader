@@ -35,11 +35,18 @@ public partial class App : Application
                 WriteCrashLog("GetActivatedEventArgs failed", ex);
             }
 
-            IReadOnlyList<string> filePaths = Program.ExtractPdfPaths(
-                activationArgs,
-                Environment.GetCommandLineArgs().Skip(1).ToArray());
+            string[] rawArgs = Environment.GetCommandLineArgs().Skip(1).ToArray();
+            IReadOnlyList<string> filePaths = Program.ExtractPdfPaths(activationArgs, rawArgs);
 
             var mainWindow = WindowManager.CreateWindow();
+            int capIdx = Array.IndexOf(rawArgs, "--capture-screenshots");
+            if (capIdx >= 0 && capIdx + 1 < rawArgs.Length)
+            {
+                await mainWindow.RunScreenshotCaptureAsync(rawArgs[capIdx + 1], filePaths);
+                Exit();
+                return;
+            }
+
             if (filePaths.Count > 0)
             {
                 foreach (string path in filePaths)

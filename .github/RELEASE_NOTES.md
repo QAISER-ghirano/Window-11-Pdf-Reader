@@ -26,3 +26,19 @@ Download **`PDF Reader Setup.exe`** below to install or upgrade on any **Windows
 
 ### Reliability & Testing
 - All **13/13 Core PDFium integration tests** pass, including new automated coverage for `PdfLibraryIndexService` indexing, cold-start cached reopening, cover thumbnail caching, and indexed search acceleration.
+
+---
+
+### Screenshots
+
+**Home UI Library & Local Book Indexing**
+![PDF Reader Home Library](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/home-library.png)
+
+**Floating Quick-Annotation Bar (`1`–`9`) & Bottom-Right Zoom Bar**
+![PDF Reader Floating Bar](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/reader-floating-bar.png)
+
+**Resizable Contents / Bookmarks / Pages / Security Side Pane**
+![PDF Reader Resizable Contents Sidebar](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/contents-sidebar.png)
+
+**Dark Mode & Hue-Preserving Page Inversion**
+![PDF Reader Dark Mode](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/dark-mode-reader.png)

@@ -12,8 +12,11 @@ using PdfReader.App.Views.Dialogs;
 using PdfReader.Core.Models;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
+using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
+using System.Runtime.InteropServices.WindowsRuntime;
 using WinRT.Interop;
 
 namespace PdfReader.App.Views;
@@ -219,6 +222,100 @@ public sealed partial class MainWindow : Window
             }
         }
         AddNewEmptyTab();
+    }
+
+    public async Task RunScreenshotCaptureAsync(string outputDir, IReadOnlyList<string> pdfPaths)
+    {
+        Directory.CreateDirectory(outputDir);
+        AppWindow.Resize(new SizeInt32(1820, 1080));
+        await Task.Delay(700);
+
+        async Task SaveVisualPngAsync(string fileName, bool isDarkBg)
+        {
+            Brush? prevBg = RootGrid.Background;
+            RootGrid.Background = new SolidColorBrush(isDarkBg
+                ? Windows.UI.Color.FromArgb(255, 32, 32, 32)
+                : Windows.UI.Color.FromArgb(255, 243, 243, 243));
+            await Task.Delay(250);
+
+            var rtb = new RenderTargetBitmap();
+            await rtb.RenderAsync(RootGrid);
+            IBuffer pixelBuf = await rtb.GetPixelsAsync();
+            byte[] pixels = pixelBuf.ToArray();
+
+            string outPath = Path.Combine(outputDir, fileName);
+            using (var ms = new InMemoryRandomAccessStream())
+            {
+                BitmapEncoder encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, ms);
+                encoder.SetPixelData(
+                    BitmapPixelFormat.Bgra8,
+                    BitmapAlphaMode.Premultiplied,
+                    (uint)rtb.PixelWidth,
+                    (uint)rtb.PixelHeight,
+                    96,
+                    96,
+                    pixels);
+                await encoder.FlushAsync();
+
+                ms.Seek(0);
+                using var fs = File.Create(outPath);
+                await ms.AsStreamForRead().CopyToAsync(fs);
+            }
+
+            RootGrid.Background = prevBg;
+        }
+
+        // Open secondary showcase PDFs briefly so they index & generate cover thumbnails
+        for (int i = pdfPaths.Count - 1; i >= 1; i--)
+        {
+            await OpenFileInTabAsync(pdfPaths[i]);
+            await Task.Delay(1400);
+        }
+
+        // Close all indexed demo tabs so the tab bar starts fresh for main showcase PDF
+        while (TabsView.TabItems.Count > 0)
+        {
+            if (TabsView.TabItems[^1] is TabViewItem extra)
+            {
+                if (extra.Content is PdfTabPage p) p.DetachForDisposal();
+                if (extra.Tag is PdfTabViewModel tvm) ViewModel.RemoveTab(tvm);
+                TabsView.TabItems.Remove(extra);
+            }
+        }
+        AddNewEmptyTab();
+
+        if (pdfPaths.Count > 0)
+        {
+            _windowManager.ThemeMode = AppThemeMode.Light;
+            await OpenFileInTabAsync(pdfPaths[0]);
+            await Task.Delay(2200);
+
+            // 1. Reader with Floating Quick-Annotation Bar (1-9) & Bottom-Right Zoom Bar
+            await SaveVisualPngAsync("reader-floating-bar.png", isDarkBg: false);
+
+            // 2. Resizable Contents / Bookmarks / Pages / Security Side Pane open
+            if (ViewModel.SelectedTab is { } vm)
+            {
+                vm.IsPaneOpen = true;
+                await Task.Delay(1000);
+                await SaveVisualPngAsync("contents-sidebar.png", isDarkBg: false);
+
+                // 3. Dark Mode + Dark Mode Page Inversion
+                _windowManager.ThemeMode = AppThemeMode.Dark;
+                vm.DarkModePageInversion = true;
+                await Task.Delay(1200);
+                await SaveVisualPngAsync("dark-mode-reader.png", isDarkBg: true);
+
+                vm.DarkModePageInversion = false;
+                vm.IsPaneOpen = false;
+            }
+        }
+
+        // 4. Home UI Library showing all indexed PDFs & cover thumbnails
+        _windowManager.ThemeMode = AppThemeMode.Light;
+        OpenOrFocusHomeTab();
+        await Task.Delay(1100);
+        await SaveVisualPngAsync("home-library.png", isDarkBg: false);
     }
 
     private void ApplyToolbarPinStateToAllTabs()

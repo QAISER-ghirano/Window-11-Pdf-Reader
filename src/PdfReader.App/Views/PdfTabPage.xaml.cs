@@ -752,6 +752,11 @@ public sealed partial class PdfTabPage : UserControl
         _lastViewportW = e.NewSize.Width;
         _lastViewportH = e.NewSize.Height;
 
+        // Keep bottom floating bars cleanly separated on narrower viewports or when side pane is open
+        bool narrowViewport = e.NewSize.Width < 940;
+        FloatingZoomBar.Margin = narrowViewport ? new Thickness(0, 0, 18, 72) : new Thickness(0, 0, 22, 22);
+        IndexingStatusPill.Margin = narrowViewport ? new Thickness(18, 0, 0, 72) : new Thickness(22, 0, 0, 22);
+
         if (ViewModel.ZoomMode is PdfZoomMode.FitToWidth or PdfZoomMode.FitToPage)
         {
             _resizeDebounceTimer.Stop();

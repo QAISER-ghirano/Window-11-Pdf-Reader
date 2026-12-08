@@ -923,9 +923,9 @@
                         x:Name="HomeDashboardScrollViewer"
                         Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}"
                         VerticalScrollBarVisibility="Auto"
-                        HorizontalScrollBarVisibility="Disabled"
-                        Padding="32,28">
-                        <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="20">
+                        HorizontalScrollBarVisibility="Disabled">
+                        <Grid Padding="32,22">
+                            <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="15">
                             <!-- Hero Header -->
                             <Grid ColumnSpacing="16">
                                 <Grid.ColumnDefinitions>
@@ -1077,7 +1077,8 @@
                                         MaxWidth="480" />
                                 </StackPanel>
                             </Border>
-                        </StackPanel>
+                            </StackPanel>
+                        </Grid>
                     </ScrollViewer>
 
                     <!-- Smooth-Scrolling Virtualized PDF ScrollViewer -->
