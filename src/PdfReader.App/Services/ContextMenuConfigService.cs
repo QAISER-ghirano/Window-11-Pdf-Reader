@@ -40,12 +40,36 @@ public sealed class ContextMenuItemConfig
     };
 }
 
+public sealed class ContextMenuSettings
+{
+    public double MenuWidth { get; set; } = 256.0;
+    public double MenuMaxHeight { get; set; } = 460.0;
+    public double ItemFontSize { get; set; } = 13.0;
+    public List<ContextMenuItemConfig> Items { get; set; } = new();
+
+    public ContextMenuSettings Clone() => new()
+    {
+        MenuWidth = MenuWidth,
+        MenuMaxHeight = MenuMaxHeight,
+        ItemFontSize = ItemFontSize,
+        Items = Items.Select(i => i.Clone()).ToList()
+    };
+}
+
 /// <summary>
-/// Persists user-customized right-click PDF page context menu order, visibility, labels,
-/// and custom quick-text stamps in %LOCALAPPDATA%\PdfReader\context-menu.json.
+/// Persists user-customized right-click PDF page context menu dimensions, font scale,
+/// order, visibility, labels, added/removed actions, and custom quick-text stamps
+/// in %LOCALAPPDATA%\PdfReader\context-menu.json.
 /// </summary>
 public static class ContextMenuConfigService
 {
+    public const double MinMenuWidth = 190.0;
+    public const double MaxMenuWidth = 460.0;
+    public const double MinMenuHeight = 200.0;
+    public const double MaxMenuHeight = 720.0;
+    public const double MinFontSize = 11.0;
+    public const double MaxFontSize = 18.0;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true
@@ -56,18 +80,34 @@ public static class ContextMenuConfigService
         "PdfReader",
         "context-menu.json");
 
-    private static List<ContextMenuItemConfig>? _cachedItems;
+    private static ContextMenuSettings? _cachedSettings;
 
     public static event EventHandler? ConfigChanged;
 
-    public static IReadOnlyList<ContextMenuItemConfig> GetItems()
+    public static ContextMenuSettings GetSettings()
     {
-        if (_cachedItems is null)
-        {
-            _cachedItems = LoadFromDisk();
-        }
-        return _cachedItems.Select(i => i.Clone()).ToList();
+        _cachedSettings ??= LoadFromDisk();
+        return _cachedSettings.Clone();
     }
+
+    public static IReadOnlyList<ContextMenuItemConfig> GetItems() => GetSettings().Items;
+
+    public static IReadOnlyList<(ContextMenuActionId Action, string DefaultLabel)> GetBuiltInCatalog() => new (ContextMenuActionId, string)[]
+    {
+        (ContextMenuActionId.CopyText, "Copy"),
+        (ContextMenuActionId.HighlightSelection, "Highlight"),
+        (ContextMenuActionId.QuickPen, "Draw with Pen"),
+        (ContextMenuActionId.QuickShapes, "Shapes"),
+        (ContextMenuActionId.AddTextHere, "Write text here"),
+        (ContextMenuActionId.PasteImageHere, "Paste image here"),
+        (ContextMenuActionId.AddNoteHere, "Add comment here"),
+        (ContextMenuActionId.ZoomIn, "Zoom in"),
+        (ContextMenuActionId.ZoomOut, "Zoom out"),
+        (ContextMenuActionId.FitToWidth, "Fit to width"),
+        (ContextMenuActionId.RotateClockwise, "Rotate clockwise"),
+        (ContextMenuActionId.ReadAloudFromPage, "Read aloud from this page"),
+        (ContextMenuActionId.PrintDocument, "Print...")
+    };
 
     public static List<ContextMenuItemConfig> CreateDefaultItems() => new()
     {
@@ -75,7 +115,7 @@ public static class ContextMenuConfigService
         new() { Id = "highlight", Action = ContextMenuActionId.HighlightSelection, Label = "Highlight", IsVisible = true },
         new() { Id = "pen", Action = ContextMenuActionId.QuickPen, Label = "Draw with Pen", IsVisible = true },
         new() { Id = "shapes", Action = ContextMenuActionId.QuickShapes, Label = "Shapes", IsVisible = true },
-        new() { Id = "addtext", Action = ContextMenuActionId.AddTextHere, Label = "Add text box here", IsVisible = true },
+        new() { Id = "addtext", Action = ContextMenuActionId.AddTextHere, Label = "Write text here", IsVisible = true },
         new() { Id = "pasteimage", Action = ContextMenuActionId.PasteImageHere, Label = "Paste image here", IsVisible = true },
         new() { Id = "addnote", Action = ContextMenuActionId.AddNoteHere, Label = "Add comment here", IsVisible = true },
         new() { Id = "zoomin", Action = ContextMenuActionId.ZoomIn, Label = "Zoom in", IsVisible = true },
@@ -86,19 +126,52 @@ public static class ContextMenuConfigService
         new() { Id = "print", Action = ContextMenuActionId.PrintDocument, Label = "Print...", IsVisible = false }
     };
 
+    public static ContextMenuSettings CreateDefaultSettings() => new()
+    {
+        MenuWidth = 256.0,
+        MenuMaxHeight = 460.0,
+        ItemFontSize = 13.0,
+        Items = CreateDefaultItems()
+    };
+
+    public static void SaveSettings(ContextMenuSettings settings)
+    {
+        var clean = new ContextMenuSettings
+        {
+            MenuWidth = Math.Clamp(settings.MenuWidth, MinMenuWidth, MaxMenuWidth),
+            MenuMaxHeight = Math.Clamp(settings.MenuMaxHeight, MinMenuHeight, MaxMenuHeight),
+            ItemFontSize = Math.Clamp(settings.ItemFontSize, MinFontSize, MaxFontSize),
+            Items = settings.Items
+                .Where(i => !string.IsNullOrWhiteSpace(i.Label))
+                .Select(i => i.Clone())
+                .ToList()
+        };
+
+        _cachedSettings = clean;
+        PersistToDisk(clean);
+        ConfigChanged?.Invoke(null, EventArgs.Empty);
+    }
+
+    public static void SaveDimensions(double width, double maxHeight)
+    {
+        ContextMenuSettings current = GetSettings();
+        current.MenuWidth = Math.Clamp(width, MinMenuWidth, MaxMenuWidth);
+        current.MenuMaxHeight = Math.Clamp(maxHeight, MinMenuHeight, MaxMenuHeight);
+        _cachedSettings = current;
+        PersistToDisk(current);
+    }
+
     public static void SaveItems(IEnumerable<ContextMenuItemConfig> items)
     {
-        List<ContextMenuItemConfig> list = items
-            .Where(i => !string.IsNullOrWhiteSpace(i.Label))
-            .Select(i => i.Clone())
-            .ToList();
+        ContextMenuSettings current = GetSettings();
+        current.Items = items.Select(i => i.Clone()).ToList();
+        SaveSettings(current);
+    }
 
-        if (list.Count == 0)
-        {
-            list = CreateDefaultItems();
-        }
+    public static void ResetToDefaults() => SaveSettings(CreateDefaultSettings());
 
-        _cachedItems = list;
+    private static void PersistToDisk(ContextMenuSettings settings)
+    {
         try
         {
             string? dir = Path.GetDirectoryName(ConfigPath);
@@ -106,38 +179,54 @@ public static class ContextMenuConfigService
             {
                 Directory.CreateDirectory(dir);
             }
-            File.WriteAllText(ConfigPath, JsonSerializer.Serialize(list, JsonOptions));
+            File.WriteAllText(ConfigPath, JsonSerializer.Serialize(settings, JsonOptions));
         }
         catch (Exception ex)
         {
-            App.WriteCrashLog("ContextMenuConfigService.SaveItems", ex);
+            App.WriteCrashLog("ContextMenuConfigService.PersistToDisk", ex);
         }
-
-        ConfigChanged?.Invoke(null, EventArgs.Empty);
     }
 
-    public static void ResetToDefaults() => SaveItems(CreateDefaultItems());
-
-    private static List<ContextMenuItemConfig> LoadFromDisk()
+    private static ContextMenuSettings LoadFromDisk()
     {
         try
         {
             if (File.Exists(ConfigPath))
             {
-                string json = File.ReadAllText(ConfigPath);
-                List<ContextMenuItemConfig>? loaded = JsonSerializer.Deserialize<List<ContextMenuItemConfig>>(json, JsonOptions);
-                if (loaded is { Count: > 0 })
+                string json = File.ReadAllText(ConfigPath).Trim();
+                if (json.StartsWith("{", StringComparison.Ordinal))
                 {
-                    // Ensure newly added built-in actions appear for upgrading users
-                    List<ContextMenuItemConfig> defaults = CreateDefaultItems();
-                    foreach (ContextMenuItemConfig def in defaults)
+                    ContextMenuSettings? loaded = JsonSerializer.Deserialize<ContextMenuSettings>(json, JsonOptions);
+                    if (loaded is not null)
                     {
-                        if (!loaded.Any(x => x.Action == def.Action && x.Action != ContextMenuActionId.CustomTextStamp))
-                        {
-                            loaded.Add(def);
-                        }
+                        loaded.MenuWidth = Math.Clamp(loaded.MenuWidth, MinMenuWidth, MaxMenuWidth);
+                        loaded.MenuMaxHeight = Math.Clamp(loaded.MenuMaxHeight, MinMenuHeight, MaxMenuHeight);
+                        loaded.ItemFontSize = Math.Clamp(loaded.ItemFontSize, MinFontSize, MaxFontSize);
+                        loaded.Items ??= new List<ContextMenuItemConfig>();
+                        return loaded;
                     }
-                    return loaded;
+                }
+                else if (json.StartsWith("[", StringComparison.Ordinal))
+                {
+                    // Legacy array format migration
+                    List<ContextMenuItemConfig>? legacyItems = JsonSerializer.Deserialize<List<ContextMenuItemConfig>>(json, JsonOptions);
+                    if (legacyItems is { Count: > 0 })
+                    {
+                        if (!legacyItems.Any(i => i.Action == ContextMenuActionId.PasteImageHere))
+                        {
+                            legacyItems.Insert(Math.Min(5, legacyItems.Count), new ContextMenuItemConfig
+                            {
+                                Id = "pasteimage",
+                                Action = ContextMenuActionId.PasteImageHere,
+                                Label = "Paste image here",
+                                IsVisible = true
+                            });
+                        }
+
+                        var migrated = CreateDefaultSettings();
+                        migrated.Items = legacyItems;
+                        return migrated;
+                    }
                 }
             }
         }
@@ -146,6 +235,6 @@ public static class ContextMenuConfigService
             // Fall back to defaults on corrupted config
         }
 
-        return CreateDefaultItems();
+        return CreateDefaultSettings();
     }
 }

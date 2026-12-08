@@ -369,6 +369,11 @@ public sealed partial class PdfPageView : UserControl
             _lastRenderedZoomBucket = zoomBucket;
             _lastRenderedRotation = rot;
             _lastRenderedDarkMode = dark;
+
+            if (_pageIndex == 0 && rot == 0 && !dark && !string.IsNullOrWhiteSpace(_viewModel.FilePath))
+            {
+                PdfLibraryIndexService.Shared.SaveWarmRenderedPage(_viewModel.FilePath, zoomBucket, rendered);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -2812,15 +2817,73 @@ public sealed partial class PdfPageView : UserControl
         }
 
         Windows.Foundation.Point clickDip = e.GetPosition(PointerOverlay);
-        var menu = new MenuFlyout
+        ContextMenuSettings settings = ContextMenuConfigService.GetSettings();
+        double fontSize = settings.ItemFontSize;
+        var transparentBrush = new SolidColorBrush(Colors.Transparent);
+
+        var flyout = new Flyout
         {
             ShouldConstrainToRootBounds = false,
-            MenuFlyoutPresenterStyle = (Style)Application.Current.Resources["AcrylicMenuFlyoutPresenterStyle"],
+            FlyoutPresenterStyle = (Style)Application.Current.Resources["AcrylicFlyoutPresenterStyle"],
             SystemBackdrop = new DesktopAcrylicBackdrop()
         };
 
-        IReadOnlyList<ContextMenuItemConfig> items = ContextMenuConfigService.GetItems();
-        foreach (ContextMenuItemConfig cfg in items)
+        var rootGrid = new Grid
+        {
+            Width = settings.MenuWidth,
+            MaxHeight = settings.MenuMaxHeight,
+            RowSpacing = 4
+        };
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var itemsStack = new StackPanel { Spacing = 2 };
+
+        Button CreateMenuActionButton(string glyph, string label, bool isEnabled, Action onClick)
+        {
+            var contentGrid = new Grid { ColumnSpacing = 10 };
+            contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+            contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var icon = new FontIcon
+            {
+                Glyph = glyph,
+                FontSize = Math.Max(12, fontSize),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var text = new TextBlock
+            {
+                Text = label,
+                FontSize = fontSize,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(icon, 0);
+            Grid.SetColumn(text, 1);
+            contentGrid.Children.Add(icon);
+            contentGrid.Children.Add(text);
+
+            var btn = new Button
+            {
+                Content = contentGrid,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(8, 6, 8, 6),
+                CornerRadius = new CornerRadius(5),
+                Background = transparentBrush,
+                BorderThickness = new Thickness(0),
+                IsEnabled = isEnabled
+            };
+            btn.Click += (_, _) =>
+            {
+                flyout.Hide();
+                onClick();
+            };
+            return btn;
+        }
+
+        foreach (ContextMenuItemConfig cfg in settings.Items)
         {
             if (!cfg.IsVisible)
             {
@@ -2830,26 +2893,24 @@ public sealed partial class PdfPageView : UserControl
             switch (cfg.Action)
             {
                 case ContextMenuActionId.CopyText:
-                {
-                    var copyItem = new MenuFlyoutItem
-                    {
-                        Text = cfg.Label,
-                        Icon = new FontIcon { Glyph = "\uE8C8" },
-                        IsEnabled = _viewModel.CanCopyText && !string.IsNullOrEmpty(_selectedText)
-                    };
-                    copyItem.Click += (_, _) => CopySelectedTextToClipboard();
-                    menu.Items.Add(copyItem);
+                    itemsStack.Children.Add(CreateMenuActionButton(
+                        "\uE8C8",
+                        cfg.Label,
+                        _viewModel.CanCopyText && !string.IsNullOrEmpty(_selectedText),
+                        CopySelectedTextToClipboard));
                     break;
-                }
 
                 case ContextMenuActionId.HighlightSelection:
                 {
-                    var highlightSub = new MenuFlyoutSubItem
-                    {
-                        Text = cfg.Label,
-                        Icon = new FontIcon { Glyph = "\uE7E6" },
-                        IsEnabled = _viewModel.CanAnnotate
-                    };
+                    var row = new Grid { Padding = new Thickness(8, 5, 6, 5), ColumnSpacing = 8 };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var icon = new FontIcon { Glyph = "\uE7E6", FontSize = Math.Max(12, fontSize), VerticalAlignment = VerticalAlignment.Center };
+                    var label = new TextBlock { Text = cfg.Label, FontSize = fontSize, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+                    var dots = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+
                     var palette = new (string Name, PdfAnnotationColor Color)[]
                     {
                         ("Yellow", PdfAnnotationColor.Yellow),
@@ -2857,30 +2918,36 @@ public sealed partial class PdfPageView : UserControl
                         ("Cyan", PdfAnnotationColor.Cyan),
                         ("Pink", PdfAnnotationColor.Pink),
                         ("Red", PdfAnnotationColor.Red),
-                        ("Orange", PdfAnnotationColor.Orange),
-                        ("Lavender", PdfAnnotationColor.Lavender)
+                        ("Orange", PdfAnnotationColor.Orange)
                     };
-                    foreach ((string name, PdfAnnotationColor color) in palette)
+                    foreach ((string name, PdfAnnotationColor col) in palette)
                     {
-                        var swatchItem = new MenuFlyoutItem
+                        PdfAnnotationColor captured = col;
+                        var swatch = new Button
                         {
-                            Text = name,
-                            Icon = new FontIcon
-                            {
-                                Glyph = "\uE91F",
-                                Foreground = new SolidColorBrush(Color.FromArgb(255, color.R, color.G, color.B))
-                            }
+                            Width = 16,
+                            Height = 16,
+                            MinWidth = 16,
+                            MinHeight = 16,
+                            Padding = new Thickness(0),
+                            CornerRadius = new CornerRadius(8),
+                            Background = new SolidColorBrush(Color.FromArgb(255, col.R, col.G, col.B)),
+                            BorderBrush = new SolidColorBrush(Color.FromArgb(90, 100, 100, 100)),
+                            BorderThickness = new Thickness(1),
+                            IsEnabled = _viewModel.CanAnnotate
                         };
-                        swatchItem.Click += (_, _) =>
+                        ToolTipService.SetToolTip(swatch, $"Highlight ({name})");
+                        swatch.Click += (_, _) =>
                         {
-                            _viewModel.HighlightColor = color;
+                            flyout.Hide();
+                            _viewModel.HighlightColor = captured;
                             if (_selectionRects.Count > 0)
                             {
                                 var hl = new HighlightAnnotationModel
                                 {
                                     PageIndex = _pageIndex,
                                     QuadRects = _selectionRects.ToList(),
-                                    Color = color,
+                                    Color = captured,
                                     Opacity = _viewModel.HighlightOpacity
                                 };
                                 _selectionRects = Array.Empty<PdfRect>();
@@ -2893,211 +2960,228 @@ public sealed partial class PdfPageView : UserControl
                                 _viewModel.ActiveTool = PdfAnnotationTool.Highlight;
                             }
                         };
-                        highlightSub.Items.Add(swatchItem);
+                        dots.Children.Add(swatch);
                     }
-                    menu.Items.Add(highlightSub);
+
+                    Grid.SetColumn(icon, 0);
+                    Grid.SetColumn(label, 1);
+                    Grid.SetColumn(dots, 2);
+                    row.Children.Add(icon);
+                    row.Children.Add(label);
+                    row.Children.Add(dots);
+                    itemsStack.Children.Add(row);
                     break;
                 }
 
                 case ContextMenuActionId.QuickPen:
                 {
-                    var penSub = new MenuFlyoutSubItem
-                    {
-                        Text = cfg.Label,
-                        Icon = new FontIcon { Glyph = "\uEE56" },
-                        IsEnabled = _viewModel.CanAnnotate
-                    };
+                    var row = new Grid { Padding = new Thickness(8, 5, 6, 5), ColumnSpacing = 8 };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var icon = new FontIcon { Glyph = "\uEE56", FontSize = Math.Max(12, fontSize), VerticalAlignment = VerticalAlignment.Center };
+                    var label = new TextBlock { Text = cfg.Label, FontSize = fontSize, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+                    var dots = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+
                     for (int pIdx = 0; pIdx < _viewModel.PenPresets.Count; pIdx++)
                     {
                         int capturedIdx = pIdx;
                         PenPreset preset = _viewModel.PenPresets[capturedIdx];
-                        var pItem = new MenuFlyoutItem
+                        var pBtn = new Button
                         {
-                            Text = $"{preset.Name} ({preset.StrokeWidth:0.#}pt)",
-                            Icon = new FontIcon
-                            {
-                                Glyph = "\uE91F",
-                                Foreground = new SolidColorBrush(Color.FromArgb(255, preset.Color.R, preset.Color.G, preset.Color.B))
-                            }
+                            Width = 18,
+                            Height = 18,
+                            MinWidth = 18,
+                            MinHeight = 18,
+                            Padding = new Thickness(0),
+                            CornerRadius = new CornerRadius(9),
+                            Background = new SolidColorBrush(Color.FromArgb(255, preset.Color.R, preset.Color.G, preset.Color.B)),
+                            BorderBrush = new SolidColorBrush(Color.FromArgb(110, 150, 150, 150)),
+                            BorderThickness = new Thickness(1),
+                            IsEnabled = _viewModel.CanAnnotate
                         };
-                        pItem.Click += (_, _) => _viewModel.SelectPenPreset(capturedIdx, activateTool: true);
-                        penSub.Items.Add(pItem);
+                        ToolTipService.SetToolTip(pBtn, $"{preset.Name} ({preset.StrokeWidth:0.#}pt)");
+                        pBtn.Click += (_, _) =>
+                        {
+                            flyout.Hide();
+                            _viewModel.SelectPenPreset(capturedIdx, activateTool: true);
+                        };
+                        dots.Children.Add(pBtn);
                     }
-                    menu.Items.Add(penSub);
+
+                    Grid.SetColumn(icon, 0);
+                    Grid.SetColumn(label, 1);
+                    Grid.SetColumn(dots, 2);
+                    row.Children.Add(icon);
+                    row.Children.Add(label);
+                    row.Children.Add(dots);
+                    itemsStack.Children.Add(row);
                     break;
                 }
 
                 case ContextMenuActionId.QuickShapes:
                 {
-                    var shapesSub = new MenuFlyoutSubItem
+                    var row = new Grid { Padding = new Thickness(8, 4, 6, 4), ColumnSpacing = 8 };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var icon = new FontIcon { Glyph = "\uF158", FontSize = Math.Max(12, fontSize), VerticalAlignment = VerticalAlignment.Center };
+                    var label = new TextBlock { Text = cfg.Label, FontSize = fontSize, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+                    var shapeBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+
+                    Button MakeShapeMini(string glyph, string tip, PdfShapeKind kind)
                     {
-                        Text = cfg.Label,
-                        Icon = new FontIcon { Glyph = "\uF158" },
-                        IsEnabled = _viewModel.CanAnnotate
-                    };
-                    var sqItem = new MenuFlyoutItem { Text = "Square / Rectangle", Icon = new FontIcon { Glyph = "\uE739" } };
-                    sqItem.Click += (_, _) => _viewModel.SelectShape(PdfShapeKind.Rectangle, activateTool: true);
-                    var cirItem = new MenuFlyoutItem { Text = "Circle / Oval", Icon = new FontIcon { Glyph = "\uEA3A" } };
-                    cirItem.Click += (_, _) => _viewModel.SelectShape(PdfShapeKind.Ellipse, activateTool: true);
-                    var arrItem = new MenuFlyoutItem { Text = "Arrow", Icon = new FontIcon { Glyph = "\uE72A" } };
-                    arrItem.Click += (_, _) => _viewModel.SelectShape(PdfShapeKind.Arrow, activateTool: true);
-                    shapesSub.Items.Add(sqItem);
-                    shapesSub.Items.Add(cirItem);
-                    shapesSub.Items.Add(arrItem);
-                    menu.Items.Add(shapesSub);
+                        var b = new Button
+                        {
+                            Content = new FontIcon { Glyph = glyph, FontSize = 12 },
+                            Width = 26,
+                            Height = 24,
+                            MinWidth = 26,
+                            MinHeight = 24,
+                            Padding = new Thickness(0),
+                            CornerRadius = new CornerRadius(5),
+                            Background = transparentBrush,
+                            BorderThickness = new Thickness(0),
+                            IsEnabled = _viewModel.CanAnnotate
+                        };
+                        ToolTipService.SetToolTip(b, tip);
+                        b.Click += (_, _) =>
+                        {
+                            flyout.Hide();
+                            _viewModel.SelectShape(kind, activateTool: true);
+                        };
+                        return b;
+                    }
+
+                    shapeBtns.Children.Add(MakeShapeMini("\uE739", "Rectangle / Square", PdfShapeKind.Rectangle));
+                    shapeBtns.Children.Add(MakeShapeMini("\uEA3A", "Circle / Oval", PdfShapeKind.Ellipse));
+                    shapeBtns.Children.Add(MakeShapeMini("\uE72A", "Arrow", PdfShapeKind.Arrow));
+
+                    Grid.SetColumn(icon, 0);
+                    Grid.SetColumn(label, 1);
+                    Grid.SetColumn(shapeBtns, 2);
+                    row.Children.Add(icon);
+                    row.Children.Add(label);
+                    row.Children.Add(shapeBtns);
+                    itemsStack.Children.Add(row);
                     break;
                 }
 
                 case ContextMenuActionId.AddTextHere:
-                {
-                    var addTextItem = new MenuFlyoutItem
-                    {
-                        Text = cfg.Label,
-                        Icon = new FontIcon { Glyph = "\uE8D2" },
-                        IsEnabled = _viewModel.CanAnnotate
-                    };
-                    addTextItem.Click += (_, _) =>
-                    {
-                        if (GetPageInfo() is { } pageInfo)
+                    itemsStack.Children.Add(CreateMenuActionButton(
+                        "\uE8D2",
+                        cfg.Label,
+                        _viewModel.CanAnnotate,
+                        () =>
                         {
-                            _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
-                            PlaceFreeTextAtDipPosition(pageInfo, clickDip.X, clickDip.Y, string.Empty, autoFocus: true);
-                        }
-                    };
-                    menu.Items.Add(addTextItem);
+                            if (GetPageInfo() is { } pageInfo)
+                            {
+                                _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
+                                PlaceFreeTextAtDipPosition(pageInfo, clickDip.X, clickDip.Y, string.Empty, autoFocus: true);
+                            }
+                        }));
                     break;
-                }
 
                 case ContextMenuActionId.PasteImageHere:
-                {
-                    var pasteImgItem = new MenuFlyoutItem
-                    {
-                        Text = cfg.Label,
-                        Icon = new FontIcon { Glyph = "\uEB9F" },
-                        IsEnabled = _viewModel.CanAnnotate
-                    };
-                    pasteImgItem.Click += (_, _) =>
-                    {
-                        if (GetPageInfo() is { } pageInfo)
+                    itemsStack.Children.Add(CreateMenuActionButton(
+                        "\uEB9F",
+                        cfg.Label,
+                        _viewModel.CanAnnotate,
+                        () =>
                         {
-                            PdfPoint pdfPt = pageInfo.DipToPdf(clickDip.X, clickDip.Y, _viewModel.UserRotationDeltaDegrees, _zoomScale);
-                            PasteImageAtPointRequested?.Invoke(this, (_pageIndex, pdfPt));
-                        }
-                    };
-                    menu.Items.Add(pasteImgItem);
+                            if (GetPageInfo() is { } pageInfo)
+                            {
+                                PdfPoint pdfPt = pageInfo.DipToPdf(clickDip.X, clickDip.Y, _viewModel.UserRotationDeltaDegrees, _zoomScale);
+                                PasteImageAtPointRequested?.Invoke(this, (_pageIndex, pdfPt));
+                            }
+                        }));
                     break;
-                }
 
                 case ContextMenuActionId.AddNoteHere:
-                {
-                    var addNoteItem = new MenuFlyoutItem
-                    {
-                        Text = cfg.Label,
-                        Icon = new FontIcon { Glyph = "\uE90A" },
-                        IsEnabled = _viewModel.CanAnnotate
-                    };
-                    addNoteItem.Click += (_, _) =>
-                    {
-                        if (GetPageInfo() is not { } pageInfo) return;
-                        PdfPoint pdfPt = pageInfo.DipToPdf(clickDip.X, clickDip.Y, _viewModel.UserRotationDeltaDegrees, _zoomScale);
-                        _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
-                        _viewModel.AddAnnotationWithUndo(new StickyNoteAnnotationModel
+                    itemsStack.Children.Add(CreateMenuActionButton(
+                        "\uE90A",
+                        cfg.Label,
+                        _viewModel.CanAnnotate,
+                        () =>
                         {
-                            PageIndex = _pageIndex,
-                            X = pdfPt.X,
-                            Y = pdfPt.Y,
-                            Text = string.Empty,
-                            Color = _viewModel.HighlightColor,
-                            IsOpen = true
-                        });
-                    };
-                    menu.Items.Add(addNoteItem);
+                            if (GetPageInfo() is not { } pageInfo) return;
+                            PdfPoint pdfPt = pageInfo.DipToPdf(clickDip.X, clickDip.Y, _viewModel.UserRotationDeltaDegrees, _zoomScale);
+                            _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
+                            _viewModel.AddAnnotationWithUndo(new StickyNoteAnnotationModel
+                            {
+                                PageIndex = _pageIndex,
+                                X = pdfPt.X,
+                                Y = pdfPt.Y,
+                                Text = string.Empty,
+                                Color = _viewModel.HighlightColor,
+                                IsOpen = true
+                            });
+                        }));
                     break;
-                }
 
                 case ContextMenuActionId.CustomTextStamp:
                 {
                     string stampText = cfg.CustomText ?? cfg.Label;
-                    var stampItem = new MenuFlyoutItem
-                    {
-                        Text = cfg.Label,
-                        Icon = new FontIcon { Glyph = "\uE70F" },
-                        IsEnabled = _viewModel.CanAnnotate
-                    };
-                    stampItem.Click += (_, _) =>
-                    {
-                        if (GetPageInfo() is { } pageInfo)
+                    itemsStack.Children.Add(CreateMenuActionButton(
+                        "\uE70F",
+                        cfg.Label,
+                        _viewModel.CanAnnotate,
+                        () =>
                         {
-                            _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
-                            PlaceFreeTextAtDipPosition(pageInfo, clickDip.X, clickDip.Y, stampText, autoFocus: false);
-                        }
-                    };
-                    menu.Items.Add(stampItem);
+                            if (GetPageInfo() is { } pageInfo)
+                            {
+                                _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
+                                PlaceFreeTextAtDipPosition(pageInfo, clickDip.X, clickDip.Y, stampText, autoFocus: false);
+                            }
+                        }));
                     break;
                 }
 
                 case ContextMenuActionId.ZoomIn:
-                {
-                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE8A3" } };
-                    item.Click += (_, _) => _viewModel.ZoomInCommand.Execute(null);
-                    menu.Items.Add(item);
+                    itemsStack.Children.Add(CreateMenuActionButton("\uE8A3", cfg.Label, true, () => _viewModel.ZoomInCommand.Execute(null)));
                     break;
-                }
 
                 case ContextMenuActionId.ZoomOut:
-                {
-                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE71F" } };
-                    item.Click += (_, _) => _viewModel.ZoomOutCommand.Execute(null);
-                    menu.Items.Add(item);
+                    itemsStack.Children.Add(CreateMenuActionButton("\uE71F", cfg.Label, true, () => _viewModel.ZoomOutCommand.Execute(null)));
                     break;
-                }
 
                 case ContextMenuActionId.FitToWidth:
-                {
-                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE9A6" } };
-                    item.Click += (_, _) => _viewModel.FitToWidthCommand.Execute(null);
-                    menu.Items.Add(item);
+                    itemsStack.Children.Add(CreateMenuActionButton("\uE9A6", cfg.Label, true, () => _viewModel.FitToWidthCommand.Execute(null)));
                     break;
-                }
 
                 case ContextMenuActionId.RotateClockwise:
-                {
-                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE7AD" } };
-                    item.Click += (_, _) => _viewModel.RotateClockwiseCommand.Execute(null);
-                    menu.Items.Add(item);
+                    itemsStack.Children.Add(CreateMenuActionButton("\uE7AD", cfg.Label, true, () => _viewModel.RotateClockwiseCommand.Execute(null)));
                     break;
-                }
 
                 case ContextMenuActionId.ReadAloudFromPage:
-                {
-                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE767" } };
-                    item.Click += (_, _) => ReadAloudFromPageRequested?.Invoke(this, _pageIndex);
-                    menu.Items.Add(item);
+                    itemsStack.Children.Add(CreateMenuActionButton("\uE767", cfg.Label, true, () => ReadAloudFromPageRequested?.Invoke(this, _pageIndex)));
                     break;
-                }
 
                 case ContextMenuActionId.PrintDocument:
-                {
-                    var item = new MenuFlyoutItem
-                    {
-                        Text = cfg.Label,
-                        Icon = new FontIcon { Glyph = "\uE749" },
-                        IsEnabled = _viewModel.CanPrint
-                    };
-                    item.Click += (_, _) => _viewModel.PrintCommand.Execute(null);
-                    menu.Items.Add(item);
+                    itemsStack.Children.Add(CreateMenuActionButton("\uE749", cfg.Label, _viewModel.CanPrint, () => _viewModel.PrintCommand.Execute(null)));
                     break;
-                }
             }
         }
 
-        menu.Items.Add(new MenuFlyoutSeparator());
-        var customizeItem = new MenuFlyoutItem
+        var scroll = new ScrollViewer
         {
-            Text = "Customize context menu...",
-            Icon = new FontIcon { Glyph = "\uE713" }
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = itemsStack
         };
-        customizeItem.Click += async (_, _) =>
+
+        // Footer: Edit/Add/Remove button + live corner drag-resize handle
+        var footerGrid = new Grid
+        {
+            BorderBrush = new SolidColorBrush(Color.FromArgb(45, 128, 128, 128)),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(0, 4, 0, 0)
+        };
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        Button editMenuBtn = CreateMenuActionButton("\uE713", "Edit, add or remove items...", true, async () =>
         {
             try
             {
@@ -3110,10 +3194,55 @@ public sealed partial class PdfPageView : UserControl
             {
                 App.WriteCrashLog("CustomizeContextMenu", ex);
             }
-        };
-        menu.Items.Add(customizeItem);
+        });
 
-        menu.ShowAt(PointerOverlay, clickDip);
+        var resizeGrip = new Thumb
+        {
+            Width = 22,
+            Height = 24,
+            CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(Color.FromArgb(24, 128, 128, 128)),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        ToolTipService.SetToolTip(resizeGrip, "Drag to resize context menu");
+        double currentHeight = settings.MenuMaxHeight;
+        resizeGrip.DragStarted += (_, _) =>
+        {
+            if (rootGrid.ActualHeight > 60)
+            {
+                currentHeight = rootGrid.ActualHeight;
+                rootGrid.Height = currentHeight;
+            }
+        };
+        resizeGrip.DragDelta += (_, args) =>
+        {
+            rootGrid.Width = Math.Clamp(rootGrid.Width + args.HorizontalChange, ContextMenuConfigService.MinMenuWidth, ContextMenuConfigService.MaxMenuWidth);
+            currentHeight = Math.Clamp(currentHeight + args.VerticalChange, ContextMenuConfigService.MinMenuHeight, ContextMenuConfigService.MaxMenuHeight);
+            rootGrid.Height = currentHeight;
+            rootGrid.MaxHeight = currentHeight;
+        };
+        resizeGrip.DragCompleted += (_, _) =>
+        {
+            ContextMenuConfigService.SaveDimensions(rootGrid.Width, rootGrid.MaxHeight);
+        };
+
+        Grid.SetColumn(editMenuBtn, 0);
+        Grid.SetColumn(resizeGrip, 1);
+        footerGrid.Children.Add(editMenuBtn);
+        footerGrid.Children.Add(resizeGrip);
+
+        Grid.SetRow(scroll, 0);
+        Grid.SetRow(footerGrid, 1);
+        rootGrid.Children.Add(scroll);
+        rootGrid.Children.Add(footerGrid);
+
+        flyout.Content = rootGrid;
+        flyout.ShowAt(PointerOverlay, new FlyoutShowOptions
+        {
+            Position = clickDip,
+            Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft
+        });
     }
 
     private async void OnPageKeyDown(object sender, KeyRoutedEventArgs e)

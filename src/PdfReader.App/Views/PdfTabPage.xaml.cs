@@ -2,6 +2,7 @@ using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -63,6 +64,9 @@ public sealed partial class PdfTabPage : UserControl
     private Windows.Foundation.Point _floatingBarDragStart;
     private double _floatingBarOriginX;
     private double _floatingBarOriginY;
+    private BookmarkItem? _selectedBookmark;
+    private EventHandler? _libraryChangedHandler;
+    private static double _savedSidePaneWidth = LoadSavedSidePaneWidth();
 
     public PdfTabViewModel ViewModel
     {
@@ -77,6 +81,8 @@ public sealed partial class PdfTabPage : UserControl
     }
 
     public event EventHandler? OpenFileRequested;
+    public event EventHandler<string>? OpenSpecificFileRequested;
+    public event EventHandler? HomeTabRequested;
     public event EventHandler? NewTabRequested;
     public event EventHandler? CloseTabRequested;
     public event EventHandler? SaveRequested;
@@ -98,6 +104,20 @@ public sealed partial class PdfTabPage : UserControl
             WelcomeAppIcon.Source = new BitmapImage(new Uri(logoPngPath));
         }
 
+        MainSplitView.OpenPaneLength = _savedSidePaneWidth;
+
+        _libraryChangedHandler = (_, _) =>
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_disposedForTabClose)
+                {
+                    RefreshHomeLibraryUi();
+                }
+            });
+        };
+        PdfLibraryIndexService.Shared.LibraryChanged += _libraryChangedHandler;
+
         _resizeDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(55) };
         _resizeDebounceTimer.Tick += (_, _) =>
         {
@@ -118,8 +138,13 @@ public sealed partial class PdfTabPage : UserControl
             {
                 AttachViewModelEvents();
             }
+            RefreshHomeLibraryUi();
         };
-        ActualThemeChanged += (_, _) => SetToolbarAutoHideState(_isFullScreen, _isToolbarPinned);
+        ActualThemeChanged += (_, _) =>
+        {
+            SetToolbarAutoHideState(_isFullScreen, _isToolbarPinned);
+            RefreshHomeLibraryUi();
+        };
         Unloaded += (_, _) =>
         {
             _resizeDebounceTimer.Stop();
@@ -133,6 +158,11 @@ public sealed partial class PdfTabPage : UserControl
         _disposedForTabClose = true;
         _resizeDebounceTimer.Stop();
         _fullscreenPillTimer.Stop();
+        if (_libraryChangedHandler is not null)
+        {
+            PdfLibraryIndexService.Shared.LibraryChanged -= _libraryChangedHandler;
+            _libraryChangedHandler = null;
+        }
         DetachViewModelEvents();
     }
 
@@ -361,6 +391,7 @@ public sealed partial class PdfTabPage : UserControl
         FloatEraserBtn.IsChecked = tool == PdfAnnotationTool.Erase;
         FloatRectBtn.IsChecked = tool == PdfAnnotationTool.ShapeRectangle;
         FloatArrowBtn.IsChecked = tool == PdfAnnotationTool.ShapeArrow;
+        FloatAddTextBtn.IsChecked = tool == PdfAnnotationTool.AddText;
 
         if (ViewModel.HighlighterPresets.Count >= 2)
         {
@@ -1050,6 +1081,152 @@ public sealed partial class PdfTabPage : UserControl
         SyncActiveToolUi();
     }
 
+    private void OnFloatAddTextClick(object sender, RoutedEventArgs e)
+    {
+        ViewModel.SelectToolCommand.Execute(PdfAnnotationTool.AddText);
+        SyncActiveToolUi();
+    }
+
+    private void OnHomeButtonClick(object sender, RoutedEventArgs e) =>
+        HomeTabRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnTabPagePreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (ViewModel is null || !ViewModel.HasDocument)
+        {
+            return;
+        }
+
+        // Never interfere when typing inside Write-on-PDF, Search, Page Jump, Sticky Notes, Forms, or Dialogs
+        if (IsTextInputFocused())
+        {
+            return;
+        }
+
+        bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+        bool alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
+        bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+        if (ctrl || alt || shift)
+        {
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case VirtualKey.Number1:
+            case VirtualKey.NumberPad1:
+                OnFloatCursorClick(this, new RoutedEventArgs());
+                e.Handled = true;
+                break;
+
+            case VirtualKey.Number2:
+            case VirtualKey.NumberPad2:
+                if (ViewModel.CanAnnotate)
+                {
+                    OnFloatHighlighter1Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
+                break;
+
+            case VirtualKey.Number3:
+            case VirtualKey.NumberPad3:
+                if (ViewModel.CanAnnotate)
+                {
+                    OnFloatHighlighter2Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
+                break;
+
+            case VirtualKey.Number4:
+            case VirtualKey.NumberPad4:
+                if (ViewModel.CanAnnotate)
+                {
+                    OnFloatPen1Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
+                break;
+
+            case VirtualKey.Number5:
+            case VirtualKey.NumberPad5:
+                if (ViewModel.CanAnnotate)
+                {
+                    OnFloatPen2Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
+                break;
+
+            case VirtualKey.Number6:
+            case VirtualKey.NumberPad6:
+                if (ViewModel.CanAnnotate)
+                {
+                    OnFloatEraserClick(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
+                break;
+
+            case VirtualKey.Number7:
+            case VirtualKey.NumberPad7:
+                if (ViewModel.CanAnnotate)
+                {
+                    OnFloatRectangleClick(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
+                break;
+
+            case VirtualKey.Number8:
+            case VirtualKey.NumberPad8:
+                if (ViewModel.CanAnnotate)
+                {
+                    OnFloatArrowClick(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
+                break;
+
+            case VirtualKey.Number9:
+            case VirtualKey.NumberPad9:
+                if (ViewModel.CanAnnotate)
+                {
+                    OnFloatAddTextClick(this, new RoutedEventArgs());
+                    e.Handled = true;
+                }
+                break;
+        }
+    }
+
+    private bool IsTextInputFocused()
+    {
+        if (_activePageViews.Values.Any(pv => pv.HasFocusedFreeText))
+        {
+            return true;
+        }
+
+        if (XamlRoot is null)
+        {
+            return false;
+        }
+
+        object? focused = FocusManager.GetFocusedElement(XamlRoot);
+        if (focused is TextBox or PasswordBox or RichEditBox or AutoSuggestBox or NumberBox or ComboBox)
+        {
+            return true;
+        }
+
+        if (focused is DependencyObject dep)
+        {
+            DependencyObject? cur = dep;
+            while (cur is not null)
+            {
+                if (cur is TextBox or PasswordBox or RichEditBox or AutoSuggestBox or NumberBox or ContentDialog)
+                {
+                    return true;
+                }
+                cur = VisualTreeHelper.GetParent(cur);
+            }
+        }
+
+        return false;
+    }
+
     private void OnFloatingBarDragPressed(object sender, PointerRoutedEventArgs e)
     {
         _isDraggingFloatingBar = true;
@@ -1341,10 +1518,549 @@ public sealed partial class PdfTabPage : UserControl
 
     private void OnBookmarkInvoked(TreeView sender, TreeViewItemInvokedEventArgs args)
     {
-        if (args.InvokedItem is BookmarkItem bm && bm.TargetPageIndex is { } pageIdx)
+        if (args.InvokedItem is BookmarkItem bm)
         {
-            ViewModel.GoToPageCommand.Execute(pageIdx + 1);
+            SetSelectedBookmark(bm);
+            if (bm.TargetPageIndex is { } pageIdx)
+            {
+                ViewModel.GoToPageCommand.Execute(pageIdx + 1);
+            }
         }
+    }
+
+    private void SetSelectedBookmark(BookmarkItem? bookmark)
+    {
+        _selectedBookmark = bookmark;
+        bool hasSel = bookmark is not null;
+        EditBookmarkBtn.IsEnabled = hasSel;
+        MoveBookmarkUpBtn.IsEnabled = hasSel;
+        MoveBookmarkDownBtn.IsEnabled = hasSel;
+        RemoveBookmarkBtn.IsEnabled = hasSel;
+    }
+
+    private void RefreshBookmarksTree()
+    {
+        BookmarksTree.ItemsSource = null;
+        BookmarksTree.ItemsSource = ViewModel.Bookmarks;
+        if (_selectedBookmark is not null && !ContainsBookmark(ViewModel.Bookmarks, _selectedBookmark))
+        {
+            SetSelectedBookmark(null);
+        }
+    }
+
+    private static bool ContainsBookmark(IEnumerable<BookmarkItem> list, BookmarkItem target)
+    {
+        foreach (BookmarkItem b in list)
+        {
+            if (ReferenceEquals(b, target) || ContainsBookmark(b.Children, target))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private async void OnAddBookmarkClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ShowBookmarkEditDialogAsync(existing: null, defaultParent: _selectedBookmark);
+        }
+        catch (Exception ex)
+        {
+            App.WriteCrashLog("OnAddBookmarkClick", ex);
+        }
+    }
+
+    private async void OnEditBookmarkClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedBookmark is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await ShowBookmarkEditDialogAsync(existing: _selectedBookmark, defaultParent: null);
+        }
+        catch (Exception ex)
+        {
+            App.WriteCrashLog("OnEditBookmarkClick", ex);
+        }
+    }
+
+    private void OnMoveBookmarkUpClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedBookmark is not null && ViewModel.MoveBookmarkItem(_selectedBookmark, -1))
+        {
+            RefreshBookmarksTree();
+        }
+    }
+
+    private void OnMoveBookmarkDownClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedBookmark is not null && ViewModel.MoveBookmarkItem(_selectedBookmark, +1))
+        {
+            RefreshBookmarksTree();
+        }
+    }
+
+    private void OnRemoveBookmarkClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedBookmark is not null && ViewModel.RemoveBookmarkItem(_selectedBookmark))
+        {
+            SetSelectedBookmark(null);
+            RefreshBookmarksTree();
+        }
+    }
+
+    private void OnBookmarkRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (!ViewModel.HasDocument)
+        {
+            return;
+        }
+
+        BookmarkItem? hitBookmark = null;
+        DependencyObject? cur = e.OriginalSource as DependencyObject;
+        while (cur is not null)
+        {
+            if (cur is FrameworkElement fe && fe.DataContext is BookmarkItem bm)
+            {
+                hitBookmark = bm;
+                break;
+            }
+            cur = VisualTreeHelper.GetParent(cur);
+        }
+
+        if (hitBookmark is not null)
+        {
+            SetSelectedBookmark(hitBookmark);
+        }
+
+        var flyout = new MenuFlyout
+        {
+            ShouldConstrainToRootBounds = false,
+            MenuFlyoutPresenterStyle = (Style)Application.Current.Resources["AcrylicMenuFlyoutPresenterStyle"],
+            SystemBackdrop = new DesktopAcrylicBackdrop()
+        };
+
+        var addTopItem = new MenuFlyoutItem { Text = "Add section at current page...", Icon = new FontIcon { Glyph = "\uE710" } };
+        addTopItem.Click += async (_, _) => await ShowBookmarkEditDialogAsync(existing: null, defaultParent: null);
+        flyout.Items.Add(addTopItem);
+
+        if (hitBookmark is not null)
+        {
+            BookmarkItem target = hitBookmark;
+            var addChildItem = new MenuFlyoutItem { Text = "Add sub-section...", Icon = new FontIcon { Glyph = "\uE8F4" } };
+            addChildItem.Click += async (_, _) => await ShowBookmarkEditDialogAsync(existing: null, defaultParent: target, forceUnderParent: true);
+            flyout.Items.Add(addChildItem);
+
+            var editItem = new MenuFlyoutItem { Text = "Edit title & page...", Icon = new FontIcon { Glyph = "\uE70F" } };
+            editItem.Click += async (_, _) => await ShowBookmarkEditDialogAsync(existing: target, defaultParent: null);
+            flyout.Items.Add(editItem);
+
+            flyout.Items.Add(new MenuFlyoutSeparator());
+
+            var upItem = new MenuFlyoutItem { Text = "Move up", Icon = new FontIcon { Glyph = "\uE70E" } };
+            upItem.Click += (_, _) => { if (ViewModel.MoveBookmarkItem(target, -1)) RefreshBookmarksTree(); };
+            flyout.Items.Add(upItem);
+
+            var downItem = new MenuFlyoutItem { Text = "Move down", Icon = new FontIcon { Glyph = "\uE70D" } };
+            downItem.Click += (_, _) => { if (ViewModel.MoveBookmarkItem(target, +1)) RefreshBookmarksTree(); };
+            flyout.Items.Add(downItem);
+
+            var delItem = new MenuFlyoutItem { Text = "Remove", Icon = new FontIcon { Glyph = "\uE74D" } };
+            delItem.Click += (_, _) =>
+            {
+                if (ViewModel.RemoveBookmarkItem(target))
+                {
+                    if (ReferenceEquals(_selectedBookmark, target)) SetSelectedBookmark(null);
+                    RefreshBookmarksTree();
+                }
+            };
+            flyout.Items.Add(delItem);
+        }
+
+        flyout.ShowAt(BookmarksTree, e.GetPosition(BookmarksTree));
+        e.Handled = true;
+    }
+
+    private async Task ShowBookmarkEditDialogAsync(BookmarkItem? existing, BookmarkItem? defaultParent, bool forceUnderParent = false)
+    {
+        if (XamlRoot is null || !ViewModel.HasDocument)
+        {
+            return;
+        }
+
+        bool isEdit = existing is not null;
+        var titleBox = new TextBox
+        {
+            Header = "Section / Bookmark title",
+            PlaceholderText = "e.g. Chapter 1: Introduction",
+            Text = existing?.Title ?? $"Page {ViewModel.CurrentPage}"
+        };
+
+        var pageBox = new NumberBox
+        {
+            Header = $"Target page (1 – {Math.Max(1, ViewModel.TotalPages)})",
+            Minimum = 1,
+            Maximum = Math.Max(1, ViewModel.TotalPages),
+            Value = existing?.TargetPageIndex is { } idx ? idx + 1 : ViewModel.CurrentPage,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline
+        };
+
+        CheckBox? addAsChildCheck = null;
+        if (!isEdit && defaultParent is not null)
+        {
+            addAsChildCheck = new CheckBox
+            {
+                Content = $"Add as sub-section under \"{defaultParent.Title}\"",
+                IsChecked = forceUnderParent
+            };
+        }
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
+        panel.Children.Add(titleBox);
+        panel.Children.Add(pageBox);
+        if (addAsChildCheck is not null)
+        {
+            panel.Children.Add(addAsChildCheck);
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = isEdit ? "Edit Contents Item" : "Add to Contents",
+            Content = panel,
+            PrimaryButtonText = isEdit ? "Save" : "Add",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        ContentDialogResult res = await dialog.ShowAsync();
+        if (res != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(titleBox.Text))
+        {
+            return;
+        }
+
+        int pageNum = double.IsNaN(pageBox.Value)
+            ? ViewModel.CurrentPage
+            : Math.Clamp((int)Math.Round(pageBox.Value), 1, Math.Max(1, ViewModel.TotalPages));
+
+        if (isEdit && existing is not null)
+        {
+            ViewModel.UpdateBookmarkItem(existing, titleBox.Text, pageNum);
+        }
+        else
+        {
+            BookmarkItem? parent = addAsChildCheck?.IsChecked == true ? defaultParent : null;
+            ViewModel.AddBookmarkItem(titleBox.Text, pageNum, parent);
+        }
+
+        RefreshBookmarksTree();
+    }
+
+    // Resizable Contents / Pages / Security side pane
+    private void OnSidePaneResizeDragDelta(object sender, DragDeltaEventArgs e)
+    {
+        double next = Math.Clamp(MainSplitView.OpenPaneLength + e.HorizontalChange, 220.0, 560.0);
+        MainSplitView.OpenPaneLength = next;
+        _savedSidePaneWidth = next;
+        SaveSidePaneWidth(next);
+    }
+
+    private void OnSidePaneResizePointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        SidePaneResizeThumb.Background = new SolidColorBrush(Color.FromArgb(110, 0, 120, 212));
+        ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
+    }
+
+    private void OnSidePaneResizePointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        SidePaneResizeThumb.Background = new SolidColorBrush(Colors.Transparent);
+        ProtectedCursor = null;
+    }
+
+    private static string SidePaneWidthConfigPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "PdfReader",
+        "pane-width.txt");
+
+    private static double LoadSavedSidePaneWidth()
+    {
+        try
+        {
+            if (File.Exists(SidePaneWidthConfigPath) &&
+                double.TryParse(File.ReadAllText(SidePaneWidthConfigPath).Trim(), System.Globalization.CultureInfo.InvariantCulture, out double w))
+            {
+                return Math.Clamp(w, 220.0, 560.0);
+            }
+        }
+        catch { }
+        return 304.0;
+    }
+
+    private static void SaveSidePaneWidth(double width)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(SidePaneWidthConfigPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(SidePaneWidthConfigPath, Math.Round(width).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch { }
+    }
+
+    // Home UI Indexed Library
+    private void OnHomeSearchTextChanged(object sender, TextChangedEventArgs e) => RefreshHomeLibraryUi();
+
+    private void OnClearLibraryCacheClick(object sender, RoutedEventArgs e)
+    {
+        PdfLibraryIndexService.Shared.ClearAllCache(keepLibraryList: true);
+        RefreshHomeLibraryUi();
+    }
+
+    private void RefreshHomeLibraryUi()
+    {
+        if (HomeLibraryGridView is null)
+        {
+            return;
+        }
+
+        IReadOnlyList<PdfLibraryEntry> all = PdfLibraryIndexService.Shared.GetLibraryEntries();
+        string query = HomeSearchBox?.Text?.Trim() ?? string.Empty;
+        List<PdfLibraryEntry> filtered = string.IsNullOrEmpty(query)
+            ? all.ToList()
+            : all.Where(e =>
+                e.FileName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                e.FilePath.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        int indexedCount = all.Count(e => e.IsIndexed);
+        long cacheBytes = PdfLibraryIndexService.Shared.GetTotalCacheBytes();
+        HomeCacheSummaryText.Text = $"{indexedCount} of {all.Count} indexed  ·  {FormatBytes(cacheBytes)} cache";
+
+        HomeLibraryGridView.Items.Clear();
+        foreach (PdfLibraryEntry entry in filtered)
+        {
+            HomeLibraryGridView.Items.Add(BuildLibraryBookCard(entry));
+        }
+
+        HomeEmptyLibraryBanner.Visibility = filtered.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private UIElement BuildLibraryBookCard(PdfLibraryEntry entry)
+    {
+        bool fileExists = File.Exists(entry.FilePath);
+        var cardBorder = new Border
+        {
+            Width = 224,
+            Height = 252,
+            Margin = new Thickness(0, 0, 14, 14),
+            CornerRadius = new CornerRadius(10),
+            Background = CardBgProxy.Background,
+            BorderBrush = CardBgProxy.BorderBrush,
+            BorderThickness = new Thickness(1),
+            Opacity = fileExists ? 1.0 : 0.6
+        };
+        cardBorder.Shadow = new ThemeShadow();
+
+        var rootGrid = new Grid();
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(160) });
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        // Top preview area with cover thumbnail + Indexed badge + Pin/Remove buttons
+        var previewGrid = new Grid
+        {
+            Background = new SolidColorBrush(Color.FromArgb(24, 128, 128, 128)),
+            CornerRadius = new CornerRadius(9, 9, 0, 0)
+        };
+
+        CachedCoverBitmap? cover = PdfLibraryIndexService.Shared.LoadCoverThumbnail(entry.Key);
+        if (cover is not null)
+        {
+            var wb = new WriteableBitmap(cover.Width, cover.Height);
+            using (Stream s = wb.PixelBuffer.AsStream())
+            {
+                s.Write(cover.BgraPixels, 0, cover.BgraPixels.Length);
+            }
+            wb.Invalidate();
+            previewGrid.Children.Add(new Image
+            {
+                Source = wb,
+                Stretch = Stretch.Uniform,
+                Margin = new Thickness(8, 8, 8, 4)
+            });
+        }
+        else
+        {
+            previewGrid.Children.Add(new FontIcon
+            {
+                Glyph = "\uEA90",
+                FontSize = 40,
+                Opacity = 0.45,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        // Top-left Indexed / Cache badge
+        var badge = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(8, 8, 0, 0),
+            Padding = new Thickness(7, 2, 7, 2),
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(entry.IsIndexed
+                ? Color.FromArgb(220, 16, 124, 16)
+                : Color.FromArgb(190, 96, 96, 96)),
+            Child = new TextBlock
+            {
+                Text = entry.IsIndexed ? "Indexed" : "Not cached",
+                FontSize = 10,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Colors.White)
+            }
+        };
+        previewGrid.Children.Add(badge);
+
+        // Top-right Pin + Remove action buttons
+        var actionsRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 6, 6, 0)
+        };
+
+        var pinBtn = new Button
+        {
+            Width = 26,
+            Height = 26,
+            MinWidth = 26,
+            MinHeight = 26,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(13),
+            Background = new SolidColorBrush(entry.IsPinned ? Color.FromArgb(220, 0, 120, 212) : Color.FromArgb(170, 32, 32, 36)),
+            BorderThickness = new Thickness(0),
+            Content = new FontIcon
+            {
+                Glyph = "\uE718",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Colors.White)
+            }
+        };
+        ToolTipService.SetToolTip(pinBtn, entry.IsPinned ? "Unpin from top" : "Pin to top");
+        pinBtn.Click += (_, _) =>
+        {
+            PdfLibraryIndexService.Shared.TogglePin(entry.Key);
+            RefreshHomeLibraryUi();
+        };
+
+        var removeBtn = new Button
+        {
+            Width = 26,
+            Height = 26,
+            MinWidth = 26,
+            MinHeight = 26,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(13),
+            Background = new SolidColorBrush(Color.FromArgb(170, 32, 32, 36)),
+            BorderThickness = new Thickness(0),
+            Content = new FontIcon
+            {
+                Glyph = "\uE711",
+                FontSize = 10,
+                Foreground = new SolidColorBrush(Colors.White)
+            }
+        };
+        ToolTipService.SetToolTip(removeBtn, "Remove from Home & delete cache");
+        removeBtn.Click += (_, _) =>
+        {
+            PdfLibraryIndexService.Shared.RemoveEntryAndCache(entry.Key);
+            RefreshHomeLibraryUi();
+        };
+
+        actionsRow.Children.Add(pinBtn);
+        actionsRow.Children.Add(removeBtn);
+        previewGrid.Children.Add(actionsRow);
+
+        // Clickable card body to open the PDF immediately using its cache
+        var openArea = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(10, 6, 10, 8),
+            CornerRadius = new CornerRadius(0, 0, 9, 9)
+        };
+        ToolTipService.SetToolTip(openArea, fileExists ? entry.FilePath : $"File not found: {entry.FilePath}");
+
+        var metaStack = new StackPanel { Spacing = 3 };
+        metaStack.Children.Add(new TextBlock
+        {
+            Text = entry.FileName,
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 2,
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        string pageMeta = entry.PageCount > 0
+            ? $"{entry.PageCount} pages · {FormatBytes(entry.FileSizeBytes)}"
+            : FormatBytes(entry.FileSizeBytes);
+        metaStack.Children.Add(new TextBlock
+        {
+            Text = fileExists ? $"{pageMeta} · p.{entry.LastReadPage}" : "File moved or deleted",
+            FontSize = 11,
+            Opacity = 0.72,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        openArea.Content = metaStack;
+
+        void OpenThisBook()
+        {
+            if (File.Exists(entry.FilePath))
+            {
+                OpenSpecificFileRequested?.Invoke(this, entry.FilePath);
+            }
+        }
+
+        openArea.Click += (_, _) => OpenThisBook();
+        previewGrid.Tapped += (_, e) =>
+        {
+            // Ignore clicks that originated on Pin or Remove buttons
+            if (e.OriginalSource is DependencyObject dep)
+            {
+                DependencyObject? c = dep;
+                while (c is not null && !ReferenceEquals(c, previewGrid))
+                {
+                    if (c is Button) return;
+                    c = VisualTreeHelper.GetParent(c);
+                }
+            }
+            OpenThisBook();
+        };
+
+        Grid.SetRow(previewGrid, 0);
+        Grid.SetRow(openArea, 1);
+        rootGrid.Children.Add(previewGrid);
+        rootGrid.Children.Add(openArea);
+        cardBorder.Child = rootGrid;
+        return cardBorder;
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.#} KB";
+        return $"{bytes / (1024.0 * 1024.0):0.#} MB";
     }
 
     private void OnThumbnailSelectionChanged(object sender, SelectionChangedEventArgs e)

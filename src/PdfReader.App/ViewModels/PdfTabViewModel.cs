@@ -23,6 +23,8 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
     private readonly HashSet<int> _loadedAnnotationPages = new();
     private readonly Dictionary<int, List<PdfFormFieldModel>> _pageFormFields = new();
     private CancellationTokenSource? _searchCts;
+    private CancellationTokenSource? _indexCts;
+    private PdfDocumentIndex? _activeDocumentIndex;
     private bool _disposed;
 
     public Guid TabId { get; } = Guid.NewGuid();
@@ -37,13 +39,22 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
     private string? _filePath;
 
     [ObservableProperty]
-    private string _documentTitle = "New Tab";
+    private string _documentTitle = "Home";
 
     [ObservableProperty]
     private bool _hasDocument;
 
     [ObservableProperty]
     private bool _isLoading;
+
+    [ObservableProperty]
+    private bool _isIndexing;
+
+    [ObservableProperty]
+    private string _indexingStatusText = string.Empty;
+
+    [ObservableProperty]
+    private bool _wasLoadedFromCache;
 
     [ObservableProperty]
     private string? _errorMessage;
@@ -369,6 +380,13 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
 
     partial void OnDocumentTitleChanged(string value) => OnPropertyChanged(nameof(TabHeaderText));
     partial void OnHasUnsavedChangesChanged(bool value) => OnPropertyChanged(nameof(TabHeaderText));
+    partial void OnCurrentPageChanged(int value)
+    {
+        if (HasDocument && !string.IsNullOrWhiteSpace(FilePath) && value >= 1)
+        {
+            PdfLibraryIndexService.Shared.UpdateLastReadPage(FilePath, value);
+        }
+    }
     partial void OnZoomFactorChanged(double value) => OnPropertyChanged(nameof(ZoomPercentText));
     partial void OnActiveMatchIndexChanged(int value) => OnPropertyChanged(nameof(SearchCountText));
     partial void OnSearchQueryChanged(string value)
@@ -420,7 +438,8 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
 
         try
         {
-            byte[] fileBytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
+            PdfDocumentIndex? cachedIndex = PdfLibraryIndexService.Shared.TryLoadValidIndex(filePath);
+            byte[] fileBytes = await PdfLibraryIndexService.Shared.ReadFileBytesCachedAsync(filePath, cancellationToken);
             PdfDocumentSession? session = null;
             string? password = null;
             bool isRetry = false;
@@ -429,7 +448,7 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
             {
                 try
                 {
-                    session = await PdfDocumentSession.OpenAsync(fileBytes, filePath, password, cancellationToken);
+                    session = await PdfDocumentSession.OpenAsync(fileBytes, filePath, password, cancellationToken, cachedIndex);
                 }
                 catch (PdfPasswordRequiredException)
                 {
@@ -450,6 +469,8 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
 
             _session = session;
             _renderCache = new PageRenderCache(session);
+            _activeDocumentIndex = cachedIndex;
+            WasLoadedFromCache = cachedIndex is not null;
             FilePath = filePath;
             DocumentTitle = Path.GetFileName(filePath);
             TotalPages = session.PageCount;
@@ -460,8 +481,22 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
             Permissions = session.Permissions;
             _undoRedo.Clear();
 
+            // Pre-seed page 0 rendered bitmap from warm cache if available for instant paint
+            int nextRev = DocumentRevision + 1;
+            if (!DarkModePageInversion &&
+                PdfLibraryIndexService.Shared.TryLoadWarmRenderedPage(filePath, 0) is { } warmPage)
+            {
+                _renderCache.SeedPage(
+                    new PageCacheKey(0, warmPage.ZoomBucket, 0, false, nextRev),
+                    warmPage.Buffer);
+            }
+
+            PdfLibraryIndexService.Shared.RecordDocumentOpened(filePath, session.PageCount, cachedIndex);
+
             Bookmarks.Clear();
-            foreach (BookmarkItem bm in session.Bookmarks)
+            List<BookmarkItem>? customToc = PdfLibraryIndexService.Shared.TryLoadCustomBookmarks(filePath);
+            IEnumerable<BookmarkItem> initialBookmarks = customToc ?? (IEnumerable<BookmarkItem>)session.Bookmarks;
+            foreach (BookmarkItem bm in initialBookmarks)
             {
                 Bookmarks.Add(bm);
             }
@@ -488,6 +523,17 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
 
             DocumentRevision++;
             ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+
+            if (cachedIndex is null)
+            {
+                StartBackgroundIndexing(session, filePath);
+            }
+            else
+            {
+                IsIndexing = false;
+                IndexingStatusText = $"Opened from index cache ({session.PageCount} pages)";
+                _ = ClearIndexingStatusLaterAsync(IndexingStatusText);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -960,6 +1006,8 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
             _undoRedo.Clear();
             DocumentRevision++;
             ViewportRefreshRequested?.Invoke(this, EventArgs.Empty);
+            PdfLibraryIndexService.Shared.RecordDocumentOpened(targetPath, _session.PageCount);
+            StartBackgroundIndexing(_session, targetPath);
             return true;
         }
         catch (Exception ex)
@@ -999,7 +1047,8 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
                 _session,
                 SearchQuery,
                 MatchCase,
-                cts.Token);
+                cts.Token,
+                _activeDocumentIndex?.PageTexts);
 
             if (cts.Token.IsCancellationRequested)
             {
@@ -1034,6 +1083,140 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
         {
             // Superseded by newer search query
         }
+    }
+
+    public void SaveBookmarksEdit()
+    {
+        OnPropertyChanged(nameof(HasBookmarks));
+        if (!string.IsNullOrWhiteSpace(FilePath))
+        {
+            PdfLibraryIndexService.Shared.SaveCustomBookmarks(FilePath, Bookmarks);
+        }
+    }
+
+    public void AddBookmarkItem(string title, int targetPage1Based, BookmarkItem? parent = null)
+    {
+        if (!HasDocument || string.IsNullOrWhiteSpace(title))
+        {
+            return;
+        }
+
+        int pageIdx = Math.Clamp(targetPage1Based - 1, 0, Math.Max(0, TotalPages - 1));
+        var item = new BookmarkItem
+        {
+            Title = title.Trim(),
+            TargetPageIndex = pageIdx
+        };
+
+        if (parent is not null)
+        {
+            parent.Children.Add(item);
+        }
+        else
+        {
+            Bookmarks.Add(item);
+        }
+
+        SaveBookmarksEdit();
+    }
+
+    public bool RemoveBookmarkItem(BookmarkItem target)
+    {
+        if (Bookmarks.Remove(target))
+        {
+            SaveBookmarksEdit();
+            return true;
+        }
+
+        foreach (BookmarkItem root in Bookmarks)
+        {
+            if (RemoveBookmarkRecursive(root.Children, target))
+            {
+                SaveBookmarksEdit();
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool RemoveBookmarkRecursive(List<BookmarkItem> list, BookmarkItem target)
+    {
+        if (list.Remove(target))
+        {
+            return true;
+        }
+
+        foreach (BookmarkItem child in list)
+        {
+            if (RemoveBookmarkRecursive(child.Children, target))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void UpdateBookmarkItem(BookmarkItem target, string newTitle, int newPage1Based)
+    {
+        if (string.IsNullOrWhiteSpace(newTitle))
+        {
+            return;
+        }
+
+        target.Title = newTitle.Trim();
+        target.TargetPageIndex = Math.Clamp(newPage1Based - 1, 0, Math.Max(0, TotalPages - 1));
+        SaveBookmarksEdit();
+    }
+
+    public bool MoveBookmarkItem(BookmarkItem target, int delta)
+    {
+        int rootIdx = Bookmarks.IndexOf(target);
+        if (rootIdx >= 0)
+        {
+            int newIdx = rootIdx + delta;
+            if (newIdx >= 0 && newIdx < Bookmarks.Count)
+            {
+                Bookmarks.Move(rootIdx, newIdx);
+                SaveBookmarksEdit();
+                return true;
+            }
+            return false;
+        }
+
+        foreach (BookmarkItem root in Bookmarks)
+        {
+            if (MoveBookmarkRecursive(root.Children, target, delta))
+            {
+                SaveBookmarksEdit();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool MoveBookmarkRecursive(List<BookmarkItem> list, BookmarkItem target, int delta)
+    {
+        int idx = list.IndexOf(target);
+        if (idx >= 0)
+        {
+            int newIdx = idx + delta;
+            if (newIdx >= 0 && newIdx < list.Count)
+            {
+                (list[idx], list[newIdx]) = (list[newIdx], list[idx]);
+                return true;
+            }
+            return false;
+        }
+
+        foreach (BookmarkItem child in list)
+        {
+            if (MoveBookmarkRecursive(child.Children, target, delta))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public IReadOnlyList<SearchMatch> GetMatchesForPage(int pageIndex) =>
@@ -1230,8 +1413,84 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void PasteImage() => PasteImageRequested?.Invoke(this, EventArgs.Empty);
 
+    private async void StartBackgroundIndexing(PdfDocumentSession session, string filePath)
+    {
+        _indexCts?.Cancel();
+        _indexCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _indexCts = cts;
+
+        IsIndexing = true;
+        IndexingStatusText = $"Indexing 0 / {session.PageCount} pages...";
+
+        var progress = new Progress<IndexingProgressInfo>(info =>
+        {
+            if (cts.IsCancellationRequested || _session != session)
+            {
+                return;
+            }
+            if (info.IsCompleted)
+            {
+                IsIndexing = false;
+                IndexingStatusText = $"Indexed {info.TotalPages} pages for instant reopen";
+            }
+            else
+            {
+                IndexingStatusText = $"Indexing {info.IndexedPages} / {info.TotalPages} pages...";
+            }
+        });
+
+        try
+        {
+            PdfDocumentIndex? built = await PdfLibraryIndexService.Shared.BuildAndSaveIndexAsync(session, progress, cts.Token);
+            if (!cts.IsCancellationRequested && _session == session && built is not null)
+            {
+                _activeDocumentIndex = built;
+                IsIndexing = false;
+                string doneMsg = $"Indexed {built.PageCount} pages for instant reopen";
+                IndexingStatusText = doneMsg;
+                _ = ClearIndexingStatusLaterAsync(doneMsg);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Document closed or switched before indexing completed
+        }
+        catch (ObjectDisposedException)
+        {
+            // Session disposed during close
+        }
+        catch
+        {
+            if (!cts.IsCancellationRequested && _session == session)
+            {
+                IsIndexing = false;
+                IndexingStatusText = string.Empty;
+            }
+        }
+    }
+
+    private async Task ClearIndexingStatusLaterAsync(string expectedMessage)
+    {
+        try
+        {
+            await Task.Delay(3200);
+            if (!IsIndexing && IndexingStatusText == expectedMessage)
+            {
+                IndexingStatusText = string.Empty;
+            }
+        }
+        catch { }
+    }
+
     private void UnloadCurrentSession()
     {
+        _indexCts?.Cancel();
+        _indexCts?.Dispose();
+        _indexCts = null;
+        _activeDocumentIndex = null;
+        IsIndexing = false;
+        IndexingStatusText = string.Empty;
         _searchCts?.Cancel();
         _searchCts?.Dispose();
         _searchCts = null;

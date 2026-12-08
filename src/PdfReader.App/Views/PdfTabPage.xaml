@@ -6,7 +6,7 @@
     xmlns:models="using:PdfReader.Core.Models"
     xmlns:vm="using:PdfReader.App.ViewModels">
 
-    <Grid Background="Transparent">
+    <Grid Background="Transparent" PreviewKeyDown="OnTabPagePreviewKeyDown">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -38,6 +38,7 @@
         <Border x:Name="ToolbarAcrylicProxy" Visibility="Collapsed" Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" />
         <Border x:Name="ToolbarLayerProxy" Visibility="Collapsed" Background="{ThemeResource LayerFillColorDefaultBrush}" />
         <Border x:Name="ViewportLayerAltProxy" Visibility="Collapsed" Background="{ThemeResource LayerFillColorAltBrush}" />
+        <Border x:Name="CardBgProxy" Visibility="Collapsed" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
 
         <!-- Pin-able / Floating Fullscreen Top Toolbar (Microsoft Edge PDF Reader Style) -->
         <Border
@@ -55,13 +56,21 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Left: Pane + File Operations -->
+                <!-- Left: Home + Pane + File Operations -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <Button
+                        Style="{StaticResource ToolbarIconButtonStyle}"
+                        Click="OnHomeButtonClick"
+                        ToolTipService.ToolTip="Home &amp; Indexed Library"
+                        AutomationProperties.Name="Home library">
+                        <FontIcon Glyph="&#xE80F;" FontSize="15" />
+                    </Button>
+
                     <ToggleButton
                         Style="{StaticResource ToolbarToggleButtonStyle}"
                         IsChecked="{x:Bind ViewModel.IsPaneOpen, Mode=TwoWay}"
                         IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
-                        ToolTipService.ToolTip="Table of contents, thumbnails &amp; signatures"
+                        ToolTipService.ToolTip="Contents, bookmarks, pages &amp; security (resizable)"
                         AutomationProperties.Name="Toggle navigation pane">
                         <FontIcon Glyph="&#xE8FD;" FontSize="15" />
                     </ToggleButton>
@@ -670,188 +679,406 @@
             Title="Caret browsing is on"
             Subtitle="Use Arrow keys to move the text cursor, Shift + Arrows to select text, and Enter to open links. Press F7 anytime to turn off." />
 
-        <!-- Main Body: SplitView (TOC / Thumbnails / Signatures) + Document Viewport -->
+        <!-- Main Body: Resizable SplitView (Contents/Bookmarks / Pages / Security) + Document Viewport -->
         <SplitView
+            x:Name="MainSplitView"
             Grid.Row="1"
             IsPaneOpen="{x:Bind ViewModel.IsPaneOpen, Mode=TwoWay}"
             DisplayMode="Inline"
-            OpenPaneLength="296"
+            OpenPaneLength="304"
             PaneBackground="{ThemeResource LayerFillColorDefaultBrush}">
 
             <SplitView.Pane>
-                <Grid BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,1,0">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="6" />
+                    </Grid.ColumnDefinitions>
 
-                    <!-- Section Switcher -->
-                    <Grid Grid.Row="0" Padding="8" ColumnSpacing="4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Button Grid.Column="0" HorizontalAlignment="Stretch" Content="Contents" Click="OnSelectBookmarksPaneClick" />
-                        <Button Grid.Column="1" HorizontalAlignment="Stretch" Content="Pages" Click="OnSelectThumbnailsPaneClick" />
-                        <Button Grid.Column="2" HorizontalAlignment="Stretch" Content="Security" Click="OnSelectSignaturesPaneClick" />
-                    </Grid>
+                    <Grid Grid.Column="0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,1,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
 
-                    <!-- 1. Table of Contents (Bookmarks) -->
-                    <Grid Grid.Row="1" x:Name="BookmarksPane">
-                        <TreeView
-                            x:Name="BookmarksTree"
-                            CanDragItems="False"
-                            CanReorderItems="False"
-                            ItemsSource="{x:Bind ViewModel.Bookmarks, Mode=OneWay}"
-                            ItemInvoked="OnBookmarkInvoked"
-                            Padding="4">
-                            <TreeView.ItemTemplate>
-                                <DataTemplate x:DataType="models:BookmarkItem">
-                                    <TreeViewItem
-                                        ItemsSource="{x:Bind Children}"
-                                        Content="{x:Bind Title}"
-                                        AutomationProperties.Name="{x:Bind Title}" />
-                                </DataTemplate>
-                            </TreeView.ItemTemplate>
-                        </TreeView>
-                        <TextBlock
-                            Text="This document has no bookmarks."
-                            Visibility="{x:Bind ViewModel.HasBookmarks, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            Opacity="0.65"
-                            TextWrapping="Wrap"
-                            Margin="20" />
-                    </Grid>
+                        <!-- Section Switcher -->
+                        <Grid Grid.Row="0" Padding="8" ColumnSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="PaneTabContentsBtn" Grid.Column="0" HorizontalAlignment="Stretch" Content="Contents" Click="OnSelectBookmarksPaneClick" />
+                            <Button x:Name="PaneTabPagesBtn" Grid.Column="1" HorizontalAlignment="Stretch" Content="Pages" Click="OnSelectThumbnailsPaneClick" />
+                            <Button x:Name="PaneTabSecurityBtn" Grid.Column="2" HorizontalAlignment="Stretch" Content="Security" Click="OnSelectSignaturesPaneClick" />
+                        </Grid>
 
-                    <!-- 2. Lazy-loaded Page Thumbnails -->
-                    <ListView
-                        Grid.Row="1"
-                        x:Name="ThumbnailsList"
-                        CanDragItems="False"
-                        CanReorderItems="False"
-                        Visibility="Collapsed"
-                        ItemsSource="{x:Bind ViewModel.PageIndices, Mode=OneWay}"
-                        SelectionChanged="OnThumbnailSelectionChanged"
-                        ContainerContentChanging="OnThumbnailContainerChanging"
-                        Padding="8">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="x:Int32">
-                                <StackPanel Spacing="4" Padding="6" HorizontalAlignment="Center">
-                                    <Border
-                                        Width="148"
-                                        Height="196"
-                                        Background="White"
-                                        CornerRadius="4"
-                                        BorderThickness="1"
-                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                                        <Image Stretch="Uniform" />
-                                    </Border>
-                                    <TextBlock HorizontalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
-                                </StackPanel>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
+                        <!-- 1. Editable Table of Contents (Bookmarks) -->
+                        <Grid Grid.Row="1" x:Name="BookmarksPane">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
 
-                    <!-- 3. Security & Digital Signatures -->
-                    <ScrollViewer Grid.Row="1" x:Name="SignaturesPane" Visibility="Collapsed" Padding="12">
-                        <StackPanel Spacing="12">
-                            <TextBlock Text="Security &amp; Permissions" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            <Border CornerRadius="6" Padding="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                <StackPanel Spacing="4">
-                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
-                                        <Run Text="Print: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanPrint), Mode=OneWay}" />
-                                    </TextBlock>
-                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
-                                        <Run Text="Copy text: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanCopyText), Mode=OneWay}" />
-                                    </TextBlock>
-                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
-                                        <Run Text="Annotate: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanAnnotate), Mode=OneWay}" />
-                                    </TextBlock>
-                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
-                                        <Run Text="Fill forms: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanFillForms), Mode=OneWay}" />
-                                    </TextBlock>
+                            <!-- Add / Edit / Reorder / Remove TOC toolbar -->
+                            <Border
+                                Grid.Row="0"
+                                Padding="8,4"
+                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                BorderThickness="0,1,0,1">
+                                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                                    <Button
+                                        Style="{StaticResource ToolbarIconButtonStyle}"
+                                        Padding="6,4"
+                                        MinHeight="28"
+                                        IsEnabled="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                                        Click="OnAddBookmarkClick"
+                                        ToolTipService.ToolTip="Add section / bookmark to Contents"
+                                        AutomationProperties.Name="Add content bookmark">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <FontIcon Glyph="&#xE710;" FontSize="11" />
+                                            <TextBlock Text="Add" FontSize="12" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button
+                                        x:Name="EditBookmarkBtn"
+                                        Style="{StaticResource ToolbarIconButtonStyle}"
+                                        Padding="6,4"
+                                        MinHeight="28"
+                                        IsEnabled="False"
+                                        Click="OnEditBookmarkClick"
+                                        ToolTipService.ToolTip="Edit selected bookmark title &amp; page"
+                                        AutomationProperties.Name="Edit content bookmark">
+                                        <FontIcon Glyph="&#xE70F;" FontSize="12" />
+                                    </Button>
+                                    <Button
+                                        x:Name="MoveBookmarkUpBtn"
+                                        Style="{StaticResource ToolbarIconButtonStyle}"
+                                        Padding="5,4"
+                                        MinHeight="28"
+                                        IsEnabled="False"
+                                        Click="OnMoveBookmarkUpClick"
+                                        ToolTipService.ToolTip="Move selected bookmark up"
+                                        AutomationProperties.Name="Move bookmark up">
+                                        <FontIcon Glyph="&#xE70E;" FontSize="11" />
+                                    </Button>
+                                    <Button
+                                        x:Name="MoveBookmarkDownBtn"
+                                        Style="{StaticResource ToolbarIconButtonStyle}"
+                                        Padding="5,4"
+                                        MinHeight="28"
+                                        IsEnabled="False"
+                                        Click="OnMoveBookmarkDownClick"
+                                        ToolTipService.ToolTip="Move selected bookmark down"
+                                        AutomationProperties.Name="Move bookmark down">
+                                        <FontIcon Glyph="&#xE70D;" FontSize="11" />
+                                    </Button>
+                                    <Button
+                                        x:Name="RemoveBookmarkBtn"
+                                        Style="{StaticResource ToolbarIconButtonStyle}"
+                                        Padding="6,4"
+                                        MinHeight="28"
+                                        IsEnabled="False"
+                                        Click="OnRemoveBookmarkClick"
+                                        ToolTipService.ToolTip="Remove selected bookmark"
+                                        AutomationProperties.Name="Remove content bookmark">
+                                        <FontIcon Glyph="&#xE74D;" FontSize="12" />
+                                    </Button>
                                 </StackPanel>
                             </Border>
 
-                            <TextBlock Text="Digital Signatures" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,6,0,0" />
-                            <TextBlock
-                                Text="{x:Bind ViewModel.SignatureBadgeSummary, Mode=OneWay}"
-                                Style="{StaticResource CaptionTextBlockStyle}"
-                                Opacity="0.8" />
-                            <Button Content="Inspect signature details..." Command="{x:Bind ViewModel.ShowSignaturesCommand, Mode=OneWay}" />
-                        </StackPanel>
-                    </ScrollViewer>
+                            <Grid Grid.Row="1">
+                                <TreeView
+                                    x:Name="BookmarksTree"
+                                    CanDragItems="False"
+                                    CanReorderItems="False"
+                                    SelectionMode="Single"
+                                    ItemsSource="{x:Bind ViewModel.Bookmarks, Mode=OneWay}"
+                                    ItemInvoked="OnBookmarkInvoked"
+                                    RightTapped="OnBookmarkRightTapped"
+                                    Padding="4">
+                                    <TreeView.ItemTemplate>
+                                        <DataTemplate x:DataType="models:BookmarkItem">
+                                            <TreeViewItem
+                                                ItemsSource="{x:Bind Children}"
+                                                AutomationProperties.Name="{x:Bind Title}">
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock
+                                                        Grid.Column="0"
+                                                        Text="{x:Bind Title}"
+                                                        TextTrimming="CharacterEllipsis"
+                                                        VerticalAlignment="Center" />
+                                                </Grid>
+                                            </TreeViewItem>
+                                        </DataTemplate>
+                                    </TreeView.ItemTemplate>
+                                </TreeView>
+                                <StackPanel
+                                    Visibility="{x:Bind ViewModel.HasBookmarks, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Spacing="8"
+                                    Margin="20">
+                                    <TextBlock
+                                        Text="This document has no table of contents yet."
+                                        Opacity="0.65"
+                                        TextWrapping="Wrap"
+                                        TextAlignment="Center" />
+                                    <Button
+                                        Content="+ Add section at current page"
+                                        HorizontalAlignment="Center"
+                                        Click="OnAddBookmarkClick" />
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+
+                        <!-- 2. Lazy-loaded Page Thumbnails -->
+                        <ListView
+                            Grid.Row="1"
+                            x:Name="ThumbnailsList"
+                            CanDragItems="False"
+                            CanReorderItems="False"
+                            Visibility="Collapsed"
+                            ItemsSource="{x:Bind ViewModel.PageIndices, Mode=OneWay}"
+                            SelectionChanged="OnThumbnailSelectionChanged"
+                            ContainerContentChanging="OnThumbnailContainerChanging"
+                            Padding="8">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="x:Int32">
+                                    <StackPanel Spacing="4" Padding="6" HorizontalAlignment="Center">
+                                        <Border
+                                            Width="148"
+                                            Height="196"
+                                            Background="White"
+                                            CornerRadius="4"
+                                            BorderThickness="1"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                            <Image Stretch="Uniform" />
+                                        </Border>
+                                        <TextBlock HorizontalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+
+                        <!-- 3. Security & Digital Signatures -->
+                        <ScrollViewer Grid.Row="1" x:Name="SignaturesPane" Visibility="Collapsed" Padding="12">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="Security &amp; Permissions" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <Border CornerRadius="6" Padding="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
+                                            <Run Text="Print: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanPrint), Mode=OneWay}" />
+                                        </TextBlock>
+                                        <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
+                                            <Run Text="Copy text: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanCopyText), Mode=OneWay}" />
+                                        </TextBlock>
+                                        <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
+                                            <Run Text="Annotate: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanAnnotate), Mode=OneWay}" />
+                                        </TextBlock>
+                                        <TextBlock Style="{StaticResource CaptionTextBlockStyle}">
+                                            <Run Text="Fill forms: " FontWeight="SemiBold" /><Run Text="{x:Bind FormatPerm(ViewModel.Permissions.CanFillForms), Mode=OneWay}" />
+                                        </TextBlock>
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBlock Text="Digital Signatures" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,6,0,0" />
+                                <TextBlock
+                                    Text="{x:Bind ViewModel.SignatureBadgeSummary, Mode=OneWay}"
+                                    Style="{StaticResource CaptionTextBlockStyle}"
+                                    Opacity="0.8" />
+                                <Button Content="Inspect signature details..." Command="{x:Bind ViewModel.ShowSignaturesCommand, Mode=OneWay}" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+
+                    <!-- Drag-to-resize splitter on right edge of Contents/Pages/Security side pane -->
+                    <Thumb
+                        x:Name="SidePaneResizeThumb"
+                        Grid.Column="1"
+                        Width="6"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch"
+                        Background="Transparent"
+                        DragDelta="OnSidePaneResizeDragDelta"
+                        PointerEntered="OnSidePaneResizePointerEntered"
+                        PointerExited="OnSidePaneResizePointerExited"
+                        ToolTipService.ToolTip="Drag to resize Contents panel" />
                 </Grid>
             </SplitView.Pane>
 
-            <!-- Document Viewport + Floating Bars + Empty State -->
+            <!-- Document Viewport + Home Library Dashboard + Floating Bars -->
             <SplitView.Content>
                 <Grid
                     x:Name="ViewportContainer"
                     PointerMoved="OnViewportPointerMoved"
                     SizeChanged="OnViewportSizeChanged">
 
-                    <!-- Empty / Welcome Landing State -->
-                    <StackPanel
+                    <!-- Windows 11 Fluent Home Library Dashboard (shown when no PDF is open in this tab) -->
+                    <ScrollViewer
+                        x:Name="HomeDashboardScrollViewer"
                         Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}"
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        Spacing="16"
-                        MaxWidth="460">
-                        <Border
-                            Width="76"
-                            Height="76"
-                            CornerRadius="16"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            HorizontalAlignment="Center">
-                            <Border.Shadow>
-                                <ThemeShadow />
-                            </Border.Shadow>
-                            <Image
-                                x:Name="WelcomeAppIcon"
-                                Width="48"
-                                Height="48"
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock
-                            Text="PDF Reader"
-                            Style="{StaticResource TitleTextBlockStyle}"
-                            HorizontalAlignment="Center" />
-                        <TextBlock
-                            Text="Open a PDF file or drag and drop one into this window to view, highlight, add text notes, fill forms, verify signatures, or read aloud."
-                            TextWrapping="Wrap"
-                            TextAlignment="Center"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <Button
-                            Style="{StaticResource AccentButtonStyle}"
-                            HorizontalAlignment="Center"
-                            Padding="22,10"
-                            CornerRadius="6"
-                            Command="{x:Bind ViewModel.OpenFileCommand, Mode=OneWay}"
-                            Content="Open PDF file..." />
-                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Opacity="0.8">
-                            <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                <TextBlock Text="Ctrl+O  Open" Style="{StaticResource CaptionTextBlockStyle}" />
-                            </Border>
-                            <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                <TextBlock Text="Ctrl+F  Find" Style="{StaticResource CaptionTextBlockStyle}" />
-                            </Border>
-                            <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                <TextBlock Text="Ctrl+F11  Full screen" Style="{StaticResource CaptionTextBlockStyle}" />
+                        VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Disabled"
+                        Padding="32,28">
+                        <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="20">
+                            <!-- Hero Header -->
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <Border
+                                    Grid.Column="0"
+                                    Width="56"
+                                    Height="56"
+                                    CornerRadius="14"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                    <Border.Shadow>
+                                        <ThemeShadow />
+                                    </Border.Shadow>
+                                    <Image
+                                        x:Name="WelcomeAppIcon"
+                                        Width="36"
+                                        Height="36"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center" />
+                                </Border>
+
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="PDF Reader Home" Style="{StaticResource TitleTextBlockStyle}" />
+                                    <TextBlock
+                                        Text="Opened PDFs are automatically indexed and cached locally so large books reopen and search almost instantly."
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <Button
+                                    Grid.Column="2"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    VerticalAlignment="Center"
+                                    Padding="18,9"
+                                    CornerRadius="6"
+                                    Command="{x:Bind ViewModel.OpenFileCommand, Mode=OneWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE8E5;" FontSize="14" />
+                                        <TextBlock Text="Open PDF..." />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+
+                            <!-- Search Library + Cache Stats Bar -->
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <TextBox
+                                    x:Name="HomeSearchBox"
+                                    Grid.Column="0"
+                                    PlaceholderText="Search your indexed PDF library..."
+                                    TextChanged="OnHomeSearchTextChanged"
+                                    AutomationProperties.Name="Search indexed library" />
+
+                                <Border
+                                    Grid.Column="1"
+                                    CornerRadius="6"
+                                    Padding="10,6"
+                                    VerticalAlignment="Center"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                    <TextBlock
+                                        x:Name="HomeCacheSummaryText"
+                                        Text="0 indexed PDFs"
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        Opacity="0.85" />
+                                </Border>
+
+                                <Button
+                                    Grid.Column="2"
+                                    Content="Clear cache"
+                                    Click="OnClearLibraryCacheClick"
+                                    ToolTipService.ToolTip="Clear stored PDF indexes and thumbnail cache (keeps your files untouched)" />
+                            </Grid>
+
+                            <!-- Quick Shortcuts Strip -->
+                            <StackPanel Orientation="Horizontal" Spacing="8" Opacity="0.85">
+                                <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <TextBlock Text="Ctrl+O  Open" Style="{StaticResource CaptionTextBlockStyle}" />
+                                </Border>
+                                <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <TextBlock Text="1–9  Floating Tools" Style="{StaticResource CaptionTextBlockStyle}" />
+                                </Border>
+                                <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <TextBlock Text="Ctrl+V  Paste Image" Style="{StaticResource CaptionTextBlockStyle}" />
+                                </Border>
+                                <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <TextBlock Text="Ctrl+F  Instant Search" Style="{StaticResource CaptionTextBlockStyle}" />
+                                </Border>
+                                <Border CornerRadius="4" Padding="8,4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <TextBlock Text="Ctrl+F11  Full Screen" Style="{StaticResource CaptionTextBlockStyle}" />
+                                </Border>
+                            </StackPanel>
+
+                            <TextBlock
+                                Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}"
+                                Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullOrEmptyToVisibility}}"
+                                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                TextWrapping="Wrap" />
+
+                            <!-- Indexed Library Section -->
+                            <TextBlock Text="Recent &amp; Indexed PDFs" Style="{StaticResource SubtitleTextBlockStyle}" />
+
+                            <GridView
+                                x:Name="HomeLibraryGridView"
+                                SelectionMode="None"
+                                IsItemClickEnabled="False"
+                                CanDragItems="False"
+                                CanReorderItems="False">
+                                <GridView.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <ItemsWrapGrid Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </GridView.ItemsPanel>
+                            </GridView>
+
+                            <!-- Empty Library Placeholder -->
+                            <Border
+                                x:Name="HomeEmptyLibraryBanner"
+                                CornerRadius="10"
+                                Padding="28,32"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                                <StackPanel Spacing="8" HorizontalAlignment="Center">
+                                    <FontIcon Glyph="&#xE82D;" FontSize="32" Opacity="0.55" HorizontalAlignment="Center" />
+                                    <TextBlock
+                                        Text="No indexed PDFs yet"
+                                        Style="{StaticResource BodyStrongTextBlockStyle}"
+                                        HorizontalAlignment="Center" />
+                                    <TextBlock
+                                        Text="Open any PDF file or drag and drop one here. On first open, PDF Reader indexes pages, bookmarks, and text in the background so big books load instantly next time."
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        TextAlignment="Center"
+                                        TextWrapping="Wrap"
+                                        MaxWidth="480" />
+                                </StackPanel>
                             </Border>
                         </StackPanel>
-                        <TextBlock
-                            Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}"
-                            Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullOrEmptyToVisibility}}"
-                            Foreground="{ThemeResource SystemFillColorCriticalBrush}"
-                            TextWrapping="Wrap"
-                            TextAlignment="Center" />
-                    </StackPanel>
+                    </ScrollViewer>
 
                     <!-- Smooth-Scrolling Virtualized PDF ScrollViewer -->
                     <ScrollViewer
@@ -972,7 +1199,7 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Bottom-Center Floating Quick Annotation Menu Bar -->
+                    <!-- Bottom-Center Floating Quick Annotation Menu Bar (Shortcuts: Keys 1–9) -->
                     <Border
                         x:Name="FloatingAnnotationBar"
                         Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"
@@ -995,7 +1222,7 @@
                             <Border
                                 x:Name="FloatingBarDragHandle"
                                 Width="18"
-                                Height="32"
+                                Height="34"
                                 Background="Transparent"
                                 CornerRadius="10"
                                 PointerPressed="OnFloatingBarDragPressed"
@@ -1006,144 +1233,213 @@
                                 <FontIcon Glyph="&#xE76F;" FontSize="11" Opacity="0.55" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
 
-                            <!-- Select / Move cursor -->
+                            <!-- 1: Select / Move cursor -->
                             <ToggleButton
                                 x:Name="FloatCursorBtn"
                                 Style="{StaticResource ToolbarToggleButtonStyle}"
                                 CornerRadius="15"
-                                MinWidth="32"
-                                MinHeight="32"
-                                Padding="6,4"
+                                MinWidth="36"
+                                MinHeight="34"
+                                Padding="5,3"
                                 Click="OnFloatCursorClick"
-                                ToolTipService.ToolTip="Select text &amp; move shapes/images (Esc)"
-                                AutomationProperties.Name="Select and move">
-                                <FontIcon Glyph="&#xE8B0;" FontSize="14" />
+                                ToolTipService.ToolTip="Select text &amp; move shapes/images (Key: 1 or Esc)"
+                                AutomationProperties.Name="Select and move (1)">
+                                <Grid Width="26" Height="26">
+                                    <FontIcon Glyph="&#xE8B0;" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <TextBlock Text="1" FontSize="8.5" Opacity="0.6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" />
+                                </Grid>
                             </ToggleButton>
 
                             <Border Width="1" Height="18" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-                            <!-- Highlighter 1 -->
+                            <!-- 2: Highlighter 1 -->
                             <ToggleButton
                                 x:Name="FloatHighlighter1Btn"
                                 Style="{StaticResource ToolbarToggleButtonStyle}"
                                 CornerRadius="15"
-                                MinWidth="36"
-                                MinHeight="32"
-                                Padding="6,4"
+                                MinWidth="38"
+                                MinHeight="34"
+                                Padding="5,3"
                                 IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                                 Click="OnFloatHighlighter1Click"
-                                ToolTipService.ToolTip="Highlighter 1 (Yellow)"
-                                AutomationProperties.Name="Highlighter 1">
-                                <Grid>
-                                    <FontIcon Glyph="&#xE7E6;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" />
+                                ToolTipService.ToolTip="Highlighter 1 - Yellow (Key: 2)"
+                                AutomationProperties.Name="Highlighter 1 (2)">
+                                <Grid Width="26" Height="26">
+                                    <FontIcon Glyph="&#xE7E6;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     <Border x:Name="FloatHighlighter1Dot" Width="16" Height="3.5" CornerRadius="2" Background="#FFFFEB3B" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
+                                    <TextBlock Text="2" FontSize="8.5" Opacity="0.6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" />
                                 </Grid>
                             </ToggleButton>
 
-                            <!-- Highlighter 2 -->
+                            <!-- 3: Highlighter 2 -->
                             <ToggleButton
                                 x:Name="FloatHighlighter2Btn"
                                 Style="{StaticResource ToolbarToggleButtonStyle}"
                                 CornerRadius="15"
-                                MinWidth="36"
-                                MinHeight="32"
-                                Padding="6,4"
+                                MinWidth="38"
+                                MinHeight="34"
+                                Padding="5,3"
                                 IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                                 Click="OnFloatHighlighter2Click"
-                                ToolTipService.ToolTip="Highlighter 2 (Green)"
-                                AutomationProperties.Name="Highlighter 2">
-                                <Grid>
-                                    <FontIcon Glyph="&#xE7E6;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" />
+                                ToolTipService.ToolTip="Highlighter 2 - Green (Key: 3)"
+                                AutomationProperties.Name="Highlighter 2 (3)">
+                                <Grid Width="26" Height="26">
+                                    <FontIcon Glyph="&#xE7E6;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     <Border x:Name="FloatHighlighter2Dot" Width="16" Height="3.5" CornerRadius="2" Background="#FF76FF7A" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
+                                    <TextBlock Text="3" FontSize="8.5" Opacity="0.6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" />
                                 </Grid>
                             </ToggleButton>
 
                             <Border Width="1" Height="18" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-                            <!-- Pen 1 -->
+                            <!-- 4: Pen 1 -->
                             <ToggleButton
                                 x:Name="FloatPen1Btn"
                                 Style="{StaticResource ToolbarToggleButtonStyle}"
                                 CornerRadius="15"
-                                MinWidth="36"
-                                MinHeight="32"
-                                Padding="6,4"
+                                MinWidth="38"
+                                MinHeight="34"
+                                Padding="5,3"
                                 IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                                 Click="OnFloatPen1Click"
-                                ToolTipService.ToolTip="Pen 1 (Fine Blue)"
-                                AutomationProperties.Name="Pen 1">
-                                <Grid>
-                                    <FontIcon Glyph="&#xE76D;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" />
+                                ToolTipService.ToolTip="Pen 1 - Fine Blue (Key: 4)"
+                                AutomationProperties.Name="Pen 1 (4)">
+                                <Grid Width="26" Height="26">
+                                    <FontIcon Glyph="&#xE76D;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     <Border x:Name="FloatPen1Dot" Width="16" Height="3.5" CornerRadius="2" Background="#FF0067C0" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
+                                    <TextBlock Text="4" FontSize="8.5" Opacity="0.6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" />
                                 </Grid>
                             </ToggleButton>
 
-                            <!-- Pen 2 -->
+                            <!-- 5: Pen 2 -->
                             <ToggleButton
                                 x:Name="FloatPen2Btn"
                                 Style="{StaticResource ToolbarToggleButtonStyle}"
                                 CornerRadius="15"
-                                MinWidth="36"
-                                MinHeight="32"
-                                Padding="6,4"
+                                MinWidth="38"
+                                MinHeight="34"
+                                Padding="5,3"
                                 IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                                 Click="OnFloatPen2Click"
-                                ToolTipService.ToolTip="Pen 2 (Medium Black)"
-                                AutomationProperties.Name="Pen 2">
-                                <Grid>
-                                    <FontIcon Glyph="&#xE76D;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" />
+                                ToolTipService.ToolTip="Pen 2 - Medium Black (Key: 5)"
+                                AutomationProperties.Name="Pen 2 (5)">
+                                <Grid Width="26" Height="26">
+                                    <FontIcon Glyph="&#xE76D;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     <Border x:Name="FloatPen2Dot" Width="16" Height="3.5" CornerRadius="2" Background="#FF1B1B1B" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
+                                    <TextBlock Text="5" FontSize="8.5" Opacity="0.6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" />
                                 </Grid>
                             </ToggleButton>
 
                             <Border Width="1" Height="18" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-                            <!-- Eraser -->
+                            <!-- 6: Eraser -->
                             <ToggleButton
                                 x:Name="FloatEraserBtn"
                                 Style="{StaticResource ToolbarToggleButtonStyle}"
                                 CornerRadius="15"
-                                MinWidth="34"
-                                MinHeight="32"
-                                Padding="6,4"
+                                MinWidth="36"
+                                MinHeight="34"
+                                Padding="5,3"
                                 IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                                 Click="OnFloatEraserClick"
-                                ToolTipService.ToolTip="Eraser (deletes new &amp; saved annotations)"
-                                AutomationProperties.Name="Eraser">
-                                <FontIcon Glyph="&#xE75C;" FontSize="14" />
+                                ToolTipService.ToolTip="Eraser - deletes new &amp; saved annotations (Key: 6)"
+                                AutomationProperties.Name="Eraser (6)">
+                                <Grid Width="26" Height="26">
+                                    <FontIcon Glyph="&#xE75C;" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <TextBlock Text="6" FontSize="8.5" Opacity="0.6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" />
+                                </Grid>
                             </ToggleButton>
 
                             <Border Width="1" Height="18" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-                            <!-- Rectangle -->
+                            <!-- 7: Rectangle -->
                             <ToggleButton
                                 x:Name="FloatRectBtn"
                                 Style="{StaticResource ToolbarToggleButtonStyle}"
                                 CornerRadius="15"
-                                MinWidth="34"
-                                MinHeight="32"
-                                Padding="6,4"
+                                MinWidth="36"
+                                MinHeight="34"
+                                Padding="5,3"
                                 IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                                 Click="OnFloatRectangleClick"
-                                ToolTipService.ToolTip="Rectangle / Square shape"
-                                AutomationProperties.Name="Rectangle shape">
-                                <FontIcon Glyph="&#xE739;" FontSize="14" />
+                                ToolTipService.ToolTip="Rectangle / Square shape (Key: 7)"
+                                AutomationProperties.Name="Rectangle shape (7)">
+                                <Grid Width="26" Height="26">
+                                    <FontIcon Glyph="&#xE739;" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <TextBlock Text="7" FontSize="8.5" Opacity="0.6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" />
+                                </Grid>
                             </ToggleButton>
 
-                            <!-- Arrow -->
+                            <!-- 8: Arrow -->
                             <ToggleButton
                                 x:Name="FloatArrowBtn"
                                 Style="{StaticResource ToolbarToggleButtonStyle}"
                                 CornerRadius="15"
-                                MinWidth="34"
-                                MinHeight="32"
-                                Padding="6,4"
+                                MinWidth="36"
+                                MinHeight="34"
+                                Padding="5,3"
                                 IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                                 Click="OnFloatArrowClick"
-                                ToolTipService.ToolTip="Arrow shape"
-                                AutomationProperties.Name="Arrow shape">
-                                <FontIcon Glyph="&#xE72A;" FontSize="14" />
+                                ToolTipService.ToolTip="Arrow shape (Key: 8)"
+                                AutomationProperties.Name="Arrow shape (8)">
+                                <Grid Width="26" Height="26">
+                                    <FontIcon Glyph="&#xE72A;" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <TextBlock Text="8" FontSize="8.5" Opacity="0.6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" />
+                                </Grid>
                             </ToggleButton>
+
+                            <Border Width="1" Height="18" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                            <!-- 9: Write on PDF -->
+                            <ToggleButton
+                                x:Name="FloatAddTextBtn"
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                CornerRadius="15"
+                                MinWidth="36"
+                                MinHeight="34"
+                                Padding="5,3"
+                                IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                                Click="OnFloatAddTextClick"
+                                ToolTipService.ToolTip="Write on PDF (Key: 9)"
+                                AutomationProperties.Name="Write on PDF (9)">
+                                <Grid Width="26" Height="26">
+                                    <FontIcon Glyph="&#xE8D2;" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <TextBlock Text="9" FontSize="8.5" Opacity="0.6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" />
+                                </Grid>
+                            </ToggleButton>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Bottom-Left Subtle Indexing / Cache Status Pill -->
+                    <Border
+                        x:Name="IndexingStatusPill"
+                        Visibility="{x:Bind ViewModel.IndexingStatusText, Mode=OneWay, Converter={StaticResource NullOrEmptyToVisibility}}"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Bottom"
+                        Margin="22,0,0,22"
+                        Padding="10,6"
+                        CornerRadius="16"
+                        BorderThickness="1"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                            <ProgressRing
+                                Width="13"
+                                Height="13"
+                                IsActive="{x:Bind ViewModel.IsIndexing, Mode=OneWay}"
+                                Visibility="{x:Bind ViewModel.IsIndexing, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
+                            <FontIcon
+                                Glyph="&#xE945;"
+                                FontSize="12"
+                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                Visibility="{x:Bind ViewModel.IsIndexing, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}" />
+                            <TextBlock
+                                Text="{x:Bind ViewModel.IndexingStatusText, Mode=OneWay}"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
 

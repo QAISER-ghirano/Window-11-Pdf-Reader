@@ -158,13 +158,15 @@ public sealed partial class MainWindow : Window
         var tabItem = new TabViewItem
         {
             Header = vm.TabHeaderText,
-            IconSource = new FontIconSource { Glyph = "\uEA90" },
+            IconSource = new FontIconSource { Glyph = vm.HasDocument ? "\uEA90" : "\uE80F" },
             Content = tabPage,
             Tag = vm
         };
 
         tabPage.SetToolbarAutoHideState(ViewModel.IsFullScreen, ViewModel.IsToolbarPinned);
         tabPage.OpenFileRequested += async (_, _) => await PromptOpenFileAsync();
+        tabPage.OpenSpecificFileRequested += async (_, filePath) => await OpenFileInTabAsync(filePath);
+        tabPage.HomeTabRequested += (_, _) => OpenOrFocusHomeTab();
         tabPage.NewTabRequested += (_, _) => AddNewEmptyTab();
         tabPage.CloseTabRequested += async (_, _) => await CloseTabItemAsync(tabItem);
         tabPage.SaveRequested += async (_, _) => await SaveTabAsync(vm, saveAs: false);
@@ -183,9 +185,10 @@ public sealed partial class MainWindow : Window
 
         vm.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(PdfTabViewModel.TabHeaderText) or nameof(PdfTabViewModel.DocumentTitle))
+            if (e.PropertyName is nameof(PdfTabViewModel.TabHeaderText) or nameof(PdfTabViewModel.DocumentTitle) or nameof(PdfTabViewModel.HasDocument))
             {
                 tabItem.Header = vm.TabHeaderText;
+                tabItem.IconSource = new FontIconSource { Glyph = vm.HasDocument ? "\uEA90" : "\uE80F" };
                 if (ReferenceEquals(TabsView.SelectedItem, tabItem))
                 {
                     UpdateWindowTitle();
@@ -203,6 +206,19 @@ public sealed partial class MainWindow : Window
         string title = ViewModel.WindowTitle;
         Title = title;
         AppWindow.Title = title;
+    }
+
+    private void OpenOrFocusHomeTab()
+    {
+        foreach (TabViewItem item in TabsView.TabItems)
+        {
+            if (item.Content is PdfTabPage page && !page.ViewModel.HasDocument)
+            {
+                TabsView.SelectedItem = item;
+                return;
+            }
+        }
+        AddNewEmptyTab();
     }
 
     private void ApplyToolbarPinStateToAllTabs()

@@ -11,11 +11,32 @@ public static unsafe class PdfSearchEngine
         PdfDocumentSession session,
         string query,
         bool matchCase,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? indexedPageTexts = null)
     {
         if (string.IsNullOrEmpty(query))
         {
             return Task.FromResult<IReadOnlyList<SearchMatch>>(Array.Empty<SearchMatch>());
+        }
+
+        // Pre-filter candidate pages in memory when a document index is available
+        List<int>? candidatePages = null;
+        if (indexedPageTexts is not null && indexedPageTexts.Count == session.PageCount)
+        {
+            StringComparison cmp = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            candidatePages = new List<int>();
+            for (int p = 0; p < indexedPageTexts.Count; p++)
+            {
+                if (indexedPageTexts[p].Contains(query, cmp))
+                {
+                    candidatePages.Add(p);
+                }
+            }
+
+            if (candidatePages.Count == 0)
+            {
+                return Task.FromResult<IReadOnlyList<SearchMatch>>(Array.Empty<SearchMatch>());
+            }
         }
 
         return session.ExecuteAsync<IReadOnlyList<SearchMatch>>((doc, _) =>
@@ -23,7 +44,11 @@ public static unsafe class PdfSearchEngine
             var matches = new List<SearchMatch>();
             uint flags = matchCase ? (uint)FpdfSearchFlags.MatchCase : 0;
 
-            for (int pageIdx = 0; pageIdx < session.PageCount; pageIdx++)
+            IEnumerable<int> pagesToScan = candidatePages is not null
+                ? candidatePages
+                : Enumerable.Range(0, session.PageCount);
+
+            foreach (int pageIdx in pagesToScan)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 

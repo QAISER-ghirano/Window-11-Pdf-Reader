@@ -654,4 +654,52 @@ public sealed class PdfEngineIntegrationTests : IDisposable
         Assert.True(finalRender.BgraPixels[fIdx] > 250 && finalRender.BgraPixels[fIdx + 1] > 250 && finalRender.BgraPixels[fIdx + 2] > 250,
             "Expected white pixels permanently after deleting and saving.");
     }
+
+    [Fact]
+    public async Task LibraryIndexService_IndexesCachesAndAcceleratesSecondOpenAndSearch()
+    {
+        string pdfPath = TestPdfBuilder.CreateSampleMultiPagePdf(Path.Combine(_tempDir, "indexed_book.pdf"));
+        string cacheDir = Path.Combine(_tempDir, "lib-cache");
+        var indexSvc = new PdfLibraryIndexService(cacheDir);
+
+        byte[] firstBytes = await indexSvc.ReadFileBytesCachedAsync(pdfPath);
+        using (PdfDocumentSession firstSession = await PdfDocumentSession.OpenAsync(firstBytes, pdfPath))
+        {
+            indexSvc.RecordDocumentOpened(pdfPath, firstSession.PageCount);
+            PdfDocumentIndex? built = await indexSvc.BuildAndSaveIndexAsync(firstSession);
+
+            Assert.NotNull(built);
+            Assert.Equal(firstSession.PageCount, built!.PageCount);
+            Assert.Equal(firstSession.PageCount, built.Pages.Count);
+            Assert.Equal(firstSession.PageCount, built.PageTexts.Count);
+            Assert.True(built.TotalWordCount > 0);
+        }
+
+        // Verify library entry + cover thumbnail persisted across a fresh service instance (cold start)
+        var coldSvc = new PdfLibraryIndexService(cacheDir);
+        IReadOnlyList<PdfLibraryEntry> entries = coldSvc.GetLibraryEntries();
+        PdfLibraryEntry entry = Assert.Single(entries);
+        Assert.True(entry.IsIndexed);
+        Assert.Equal(pdfPath, entry.FilePath);
+
+        CachedCoverBitmap? cover = coldSvc.LoadCoverThumbnail(entry.Key);
+        Assert.NotNull(cover);
+        Assert.True(cover!.Width > 0 && cover.Height > 0);
+
+        PdfDocumentIndex? loadedIndex = coldSvc.TryLoadValidIndex(pdfPath);
+        Assert.NotNull(loadedIndex);
+
+        // Open 2nd time using cached index and search via indexedPageTexts fast-filter
+        byte[] secondBytes = await coldSvc.ReadFileBytesCachedAsync(pdfPath);
+        using PdfDocumentSession secondSession = await PdfDocumentSession.OpenAsync(secondBytes, pdfPath, cachedIndex: loadedIndex);
+        Assert.Equal(loadedIndex!.PageCount, secondSession.PageCount);
+        Assert.Equal(loadedIndex.Pages[0].WidthPoints, secondSession.Pages[0].WidthPoints);
+
+        IReadOnlyList<SearchMatch> matches = await PdfSearchEngine.SearchAsync(
+            secondSession,
+            "FluentDesign2026",
+            matchCase: false,
+            indexedPageTexts: loadedIndex.PageTexts);
+        Assert.Equal(2, matches.Count);
+    }
 }

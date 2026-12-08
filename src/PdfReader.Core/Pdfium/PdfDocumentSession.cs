@@ -96,7 +96,8 @@ public sealed class PdfDocumentSession : IDisposable
         byte[] fileBytes,
         string filePath,
         string? password = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PdfDocumentIndex? cachedIndex = null)
     {
         PdfiumLibrary.EnsureInitialized();
         var executor = new PdfiumExecutor($"Pdfium-{Path.GetFileName(filePath)}");
@@ -104,7 +105,7 @@ public sealed class PdfDocumentSession : IDisposable
         try
         {
             return await executor.RunAsync(
-                () => OpenSessionCore(executor, fileBytes, filePath, password),
+                () => OpenSessionCore(executor, fileBytes, filePath, password, cachedIndex),
                 PdfWorkPriority.High,
                 cancellationToken);
         }
@@ -119,7 +120,8 @@ public sealed class PdfDocumentSession : IDisposable
         PdfiumExecutor executor,
         byte[] fileBytes,
         string filePath,
-        string? password)
+        string? password,
+        PdfDocumentIndex? cachedIndex)
     {
         IntPtr unmanagedBytes = (IntPtr)NativeMemory.Alloc((nuint)fileBytes.Length);
         Marshal.Copy(fileBytes, 0, unmanagedBytes, fileBytes.Length);
@@ -138,11 +140,11 @@ public sealed class PdfDocumentSession : IDisposable
         }
 
         var session = new PdfDocumentSession(executor, fileBytes, unmanagedBytes, doc, filePath, password);
-        session.InitializeMetadataAndPages();
+        session.InitializeMetadataAndPages(cachedIndex);
         return session;
     }
 
-    private unsafe void InitializeMetadataAndPages()
+    private unsafe void InitializeMetadataAndPages(PdfDocumentIndex? cachedIndex = null)
     {
         _formHost = new PdfFormHost(
             _document,
@@ -161,6 +163,17 @@ public sealed class PdfDocumentSession : IDisposable
         Permissions = DocumentPermissions.FromRawFlags(permFlags, secRev);
 
         PageCount = PdfiumNative.FPDF_GetPageCount(_document);
+
+        // Fast-path: reuse validated cached page dimensions/transforms & bookmarks to open large books in milliseconds
+        if (cachedIndex is not null &&
+            cachedIndex.PageCount == PageCount &&
+            cachedIndex.Pages.Count == PageCount)
+        {
+            Pages = cachedIndex.Pages;
+            Bookmarks = cachedIndex.Bookmarks;
+            return;
+        }
+
         var pageInfos = new List<PdfPageInfo>(PageCount);
 
         for (int i = 0; i < PageCount; i++)
@@ -500,6 +513,61 @@ public sealed class PdfDocumentSession : IDisposable
                 p[i + 2] = (byte)nr;
             }
         }
+    }
+
+    public unsafe Task<string> ExtractPagePlainTextAsync(
+        int pageIndex,
+        PdfWorkPriority priority = PdfWorkPriority.Low,
+        CancellationToken ct = default)
+    {
+        return ExecuteAsync((doc, _) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (pageIndex < 0 || pageIndex >= PageCount)
+            {
+                return string.Empty;
+            }
+
+            IntPtr page = PdfiumNative.FPDF_LoadPage(doc, pageIndex);
+            if (page == IntPtr.Zero)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                IntPtr textPage = PdfiumNative.FPDFText_LoadPage(page);
+                if (textPage == IntPtr.Zero)
+                {
+                    return string.Empty;
+                }
+
+                try
+                {
+                    int charCount = PdfiumNative.FPDFText_CountChars(textPage);
+                    if (charCount <= 0)
+                    {
+                        return string.Empty;
+                    }
+
+                    ushort[] buf = new ushort[charCount + 1];
+                    fixed (ushort* ptr = buf)
+                    {
+                        PdfiumNative.FPDFText_GetText(textPage, 0, charCount, ptr);
+                    }
+
+                    return Encoding.Unicode.GetString(MemoryMarshal.AsBytes(buf.AsSpan(0, charCount))).TrimEnd('\0');
+                }
+                finally
+                {
+                    PdfiumNative.FPDFText_ClosePage(textPage);
+                }
+            }
+            finally
+            {
+                PdfiumNative.FPDF_ClosePage(page);
+            }
+        }, priority, ct);
     }
 
     public unsafe Task<List<PdfAnnotationModel>> GetAnnotationsAsync(int pageIndex, CancellationToken ct = default)

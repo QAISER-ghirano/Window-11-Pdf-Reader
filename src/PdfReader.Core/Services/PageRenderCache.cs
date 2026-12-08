@@ -132,6 +132,28 @@ public sealed class PageRenderCache : IDisposable
         }
     }
 
+    public void SeedPage(PageCacheKey key, RenderedPageBuffer buffer)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _entries.ContainsKey(key))
+            {
+                return;
+            }
+
+            var node = new LinkedListNode<PageCacheKey>(key);
+            _lru.AddFirst(node);
+            _entries[key] = new CacheEntry
+            {
+                Key = key,
+                Buffer = buffer,
+                LruNode = node
+            };
+            _currentBytes += buffer.BgraPixels.Length;
+            EvictIfNeededLocked();
+        }
+    }
+
     public void InvalidatePage(int pageIndex)
     {
         lock (_gate)
