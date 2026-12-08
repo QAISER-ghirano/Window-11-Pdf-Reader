@@ -36,7 +36,33 @@ public sealed class PdfDocumentSession : IDisposable
     private IntPtr _document;
     private PdfFormHost? _formHost;
     private readonly Dictionary<int, IntPtr> _formPageCache = new();
+    private readonly object _hiddenAnnotGate = new();
+    private readonly Dictionary<int, HashSet<int>> _hiddenNativeAnnots = new();
     private bool _disposed;
+
+    public void SetHiddenNativeAnnotations(int pageIndex, IEnumerable<int> nativeAnnotIndices)
+    {
+        lock (_hiddenAnnotGate)
+        {
+            var set = new HashSet<int>(nativeAnnotIndices);
+            if (set.Count == 0)
+            {
+                _hiddenNativeAnnots.Remove(pageIndex);
+            }
+            else
+            {
+                _hiddenNativeAnnots[pageIndex] = set;
+            }
+        }
+    }
+
+    public void ClearHiddenNativeAnnotations()
+    {
+        lock (_hiddenAnnotGate)
+        {
+            _hiddenNativeAnnots.Clear();
+        }
+    }
 
     public string FilePath { get; private set; }
     public string? Password { get; }
@@ -313,47 +339,76 @@ public sealed class PdfDocumentSession : IDisposable
                     PdfiumNative.FORM_OnAfterLoadPage(page, _formHost.FormHandle);
                 }
 
-                byte[] pixels = new byte[pixelWidth * pixelHeight * 4];
-                int stride = pixelWidth * 4;
-
-                fixed (byte* pixelPtr = pixels)
+                // Temporarily hide saved annotations that the user has deleted or edited in memory
+                // so they disappear live from the rendered page before Ctrl+S.
+                int[]? hiddenIndices = null;
+                if (includeAnnotations)
                 {
-                    IntPtr bitmap = PdfiumNative.FPDFBitmap_CreateEx(
-                        pixelWidth,
-                        pixelHeight,
-                        (int)FpdfBitmapFormat.Bgra,
-                        (IntPtr)pixelPtr,
-                        stride);
-
-                    if (bitmap == IntPtr.Zero)
+                    lock (_hiddenAnnotGate)
                     {
-                        throw new OutOfMemoryException("PDFium bitmap allocation failed.");
-                    }
-
-                    try
-                    {
-                        PdfiumNative.FPDFBitmap_FillRect(bitmap, 0, 0, pixelWidth, pixelHeight, 0xFFFFFFFF);
-
-                        var flags = forPrinting ? FpdfRenderFlags.Printing : FpdfRenderFlags.LcdText;
-                        if (includeAnnotations)
+                        if (_hiddenNativeAnnots.TryGetValue(pageIndex, out HashSet<int>? set) && set.Count > 0)
                         {
-                            flags |= FpdfRenderFlags.Annot;
+                            hiddenIndices = set.ToArray();
+                        }
+                    }
+                }
+
+                List<(IntPtr Annot, int OriginalFlags)>? temporarilyHidden = null;
+                if (hiddenIndices is { Length: > 0 })
+                {
+                    int annotCount = PdfiumNative.FPDFPage_GetAnnotCount(page);
+                    temporarilyHidden = new List<(IntPtr, int)>(hiddenIndices.Length);
+                    foreach (int idx in hiddenIndices)
+                    {
+                        if (idx < 0 || idx >= annotCount)
+                        {
+                            continue;
                         }
 
-                        PdfiumNative.FPDF_RenderPageBitmap(
-                            bitmap,
-                            page,
-                            0,
-                            0,
+                        IntPtr hiddenAnnot = PdfiumNative.FPDFPage_GetAnnot(page, idx);
+                        if (hiddenAnnot == IntPtr.Zero)
+                        {
+                            continue;
+                        }
+
+                        int origFlags = PdfiumNative.FPDFAnnot_GetFlags(hiddenAnnot);
+                        PdfiumNative.FPDFAnnot_SetFlags(
+                            hiddenAnnot,
+                            origFlags | (int)(FpdfAnnotFlags.Hidden | FpdfAnnotFlags.NoView));
+                        temporarilyHidden.Add((hiddenAnnot, origFlags));
+                    }
+                }
+
+                try
+                {
+                    byte[] pixels = new byte[pixelWidth * pixelHeight * 4];
+                    int stride = pixelWidth * 4;
+
+                    fixed (byte* pixelPtr = pixels)
+                    {
+                        IntPtr bitmap = PdfiumNative.FPDFBitmap_CreateEx(
                             pixelWidth,
                             pixelHeight,
-                            rotSteps,
-                            (int)flags);
+                            (int)FpdfBitmapFormat.Bgra,
+                            (IntPtr)pixelPtr,
+                            stride);
 
-                        if (includeAnnotations && _formHost is not null)
+                        if (bitmap == IntPtr.Zero)
                         {
-                            PdfiumNative.FPDF_FFLDraw(
-                                _formHost.FormHandle,
+                            throw new OutOfMemoryException("PDFium bitmap allocation failed.");
+                        }
+
+                        try
+                        {
+                            PdfiumNative.FPDFBitmap_FillRect(bitmap, 0, 0, pixelWidth, pixelHeight, 0xFFFFFFFF);
+
+                            var flags = forPrinting ? FpdfRenderFlags.Printing : FpdfRenderFlags.LcdText;
+                            if (includeAnnotations)
+                            {
+                                flags |= FpdfRenderFlags.Annot;
+                            }
+
+                            PdfiumNative.FPDF_RenderPageBitmap(
                                 bitmap,
                                 page,
                                 0,
@@ -362,20 +417,45 @@ public sealed class PdfDocumentSession : IDisposable
                                 pixelHeight,
                                 rotSteps,
                                 (int)flags);
+
+                            if (includeAnnotations && _formHost is not null)
+                            {
+                                PdfiumNative.FPDF_FFLDraw(
+                                    _formHost.FormHandle,
+                                    bitmap,
+                                    page,
+                                    0,
+                                    0,
+                                    pixelWidth,
+                                    pixelHeight,
+                                    rotSteps,
+                                    (int)flags);
+                            }
+                        }
+                        finally
+                        {
+                            PdfiumNative.FPDFBitmap_Destroy(bitmap);
                         }
                     }
-                    finally
+
+                    if (darkModeInversion)
                     {
-                        PdfiumNative.FPDFBitmap_Destroy(bitmap);
+                        ApplyDarkModeInversion(pixels);
+                    }
+
+                    return new RenderedPageBuffer(pageIndex, pixelWidth, pixelHeight, pixels);
+                }
+                finally
+                {
+                    if (temporarilyHidden is not null)
+                    {
+                        foreach ((IntPtr hiddenAnnot, int origFlags) in temporarilyHidden)
+                        {
+                            PdfiumNative.FPDFAnnot_SetFlags(hiddenAnnot, origFlags);
+                            PdfiumNative.FPDFPage_CloseAnnot(hiddenAnnot);
+                        }
                     }
                 }
-
-                if (darkModeInversion)
-                {
-                    ApplyDarkModeInversion(pixels);
-                }
-
-                return new RenderedPageBuffer(pageIndex, pixelWidth, pixelHeight, pixels);
             }
             finally
             {
@@ -526,8 +606,31 @@ public sealed class PdfDocumentSession : IDisposable
                                 float hr = 0, vr = 0, bw = 3f;
                                 PdfiumNative.FPDFAnnot_GetBorder(annot, &hr, &vr, &bw);
                                 PdfAnnotationColor color = ReadAnnotColor(annot, PdfAnnotationColor.InkBlue);
+                                float inkCa = color.A / 255f;
+                                if (PdfiumNative.FPDFAnnot_GetNumberValue(annot, "CA", &inkCa) != 0)
+                                {
+                                    color = new PdfAnnotationColor((byte)Math.Clamp(Math.Round(inkCa * 255f), 20, 255), color.R, color.G, color.B);
+                                }
 
-                                if (strokes.Count > 0)
+                                string subj = ReadAnnotString(annot, "Subj");
+                                if (string.Equals(subj, "Arrow", StringComparison.OrdinalIgnoreCase) &&
+                                    strokes.Count >= 1 && strokes[0].Count >= 2)
+                                {
+                                    result.Add(new ShapeAnnotationModel
+                                    {
+                                        PageIndex = pageIndex,
+                                        NativeAnnotIndex = i,
+                                        IsNew = false,
+                                        Kind = PdfShapeKind.Arrow,
+                                        StartPoint = new PdfPoint(strokes[0][0].X, strokes[0][0].Y),
+                                        EndPoint = new PdfPoint(strokes[0][^1].X, strokes[0][^1].Y),
+                                        StrokeColor = new PdfAnnotationColor(255, color.R, color.G, color.B),
+                                        StrokeWidth = bw > 0.2f ? bw : 2.5,
+                                        Opacity = Math.Clamp(color.A / 255.0, 0.2, 1.0),
+                                        Author = ReadAnnotString(annot, "T")
+                                    });
+                                }
+                                else if (strokes.Count > 0)
                                 {
                                     result.Add(new InkAnnotationModel
                                     {
@@ -540,6 +643,41 @@ public sealed class PdfDocumentSession : IDisposable
                                         Author = ReadAnnotString(annot, "T")
                                     });
                                 }
+                                break;
+                            }
+
+                            case FpdfAnnotSubtype.Square:
+                            case FpdfAnnotSubtype.Circle:
+                            {
+                                FS_RECTF rect;
+                                PdfiumNative.FPDFAnnot_GetRect(annot, &rect);
+                                float hr = 0, vr = 0, bw = 2.5f;
+                                PdfiumNative.FPDFAnnot_GetBorder(annot, &hr, &vr, &bw);
+                                PdfAnnotationColor strokeColor = ReadAnnotColor(annot, PdfAnnotationColor.InkRed);
+                                float ca = strokeColor.A / 255f;
+                                PdfiumNative.FPDFAnnot_GetNumberValue(annot, "CA", &ca);
+
+                                PdfAnnotationColor? fillColor = null;
+                                uint fr = 0, fg = 0, fb = 0, fa = 0;
+                                if (PdfiumNative.FPDFAnnot_GetColor(annot, (int)FpdfAnnotColorType.InteriorColor, &fr, &fg, &fb, &fa) != 0 && fa > 0)
+                                {
+                                    fillColor = new PdfAnnotationColor((byte)fa, (byte)fr, (byte)fg, (byte)fb);
+                                }
+
+                                result.Add(new ShapeAnnotationModel
+                                {
+                                    PageIndex = pageIndex,
+                                    NativeAnnotIndex = i,
+                                    IsNew = false,
+                                    Kind = subtype == FpdfAnnotSubtype.Circle ? PdfShapeKind.Ellipse : PdfShapeKind.Rectangle,
+                                    StartPoint = new PdfPoint(rect.Left, rect.Top),
+                                    EndPoint = new PdfPoint(rect.Right, rect.Bottom),
+                                    StrokeColor = new PdfAnnotationColor(255, strokeColor.R, strokeColor.G, strokeColor.B),
+                                    FillColor = fillColor,
+                                    StrokeWidth = bw > 0.2f ? bw : 2.5,
+                                    Opacity = Math.Clamp(ca, 0.2, 1.0),
+                                    Author = ReadAnnotString(annot, "T")
+                                });
                                 break;
                             }
 
@@ -592,6 +730,68 @@ public sealed class PdfDocumentSession : IDisposable
                                     Color = ReadAnnotColor(annot, PdfAnnotationColor.Yellow),
                                     Author = ReadAnnotString(annot, "T")
                                 });
+                                break;
+                            }
+
+                            case FpdfAnnotSubtype.Stamp:
+                            {
+                                FS_RECTF rect;
+                                PdfiumNative.FPDFAnnot_GetRect(annot, &rect);
+                                var bounds = new PdfRect(rect.Left, rect.Top, rect.Right, rect.Bottom);
+
+                                if (TryExtractStampImage(doc, page, annot, out byte[]? bgraPixels, out int imgW, out int imgH) &&
+                                    bgraPixels is not null && imgW > 0 && imgH > 0)
+                                {
+                                    result.Add(new ImageAnnotationModel
+                                    {
+                                        PageIndex = pageIndex,
+                                        NativeAnnotIndex = i,
+                                        IsNew = false,
+                                        Bounds = bounds,
+                                        BgraPixels = bgraPixels,
+                                        PixelWidth = imgW,
+                                        PixelHeight = imgH,
+                                        Opacity = 1.0,
+                                        Author = ReadAnnotString(annot, "T")
+                                    });
+                                }
+                                else
+                                {
+                                    result.Add(new GenericAnnotationModel
+                                    {
+                                        PageIndex = pageIndex,
+                                        NativeAnnotIndex = i,
+                                        IsNew = false,
+                                        Bounds = bounds,
+                                        SubtypeName = "Stamp",
+                                        Author = ReadAnnotString(annot, "T")
+                                    });
+                                }
+                                break;
+                            }
+
+                            case FpdfAnnotSubtype.Underline:
+                            case FpdfAnnotSubtype.Strikeout:
+                            case FpdfAnnotSubtype.Squiggly:
+                            case FpdfAnnotSubtype.Line:
+                            case FpdfAnnotSubtype.Polygon:
+                            case FpdfAnnotSubtype.Polyline:
+                            case FpdfAnnotSubtype.Caret:
+                            case FpdfAnnotSubtype.Redact:
+                            {
+                                FS_RECTF rect;
+                                if (PdfiumNative.FPDFAnnot_GetRect(annot, &rect) != 0)
+                                {
+                                    result.Add(new GenericAnnotationModel
+                                    {
+                                        PageIndex = pageIndex,
+                                        NativeAnnotIndex = i,
+                                        IsNew = false,
+                                        Bounds = new PdfRect(rect.Left, rect.Top, rect.Right, rect.Bottom),
+                                        SubtypeName = subtype.ToString(),
+                                        Author = ReadAnnotString(annot, "T")
+                                    });
+                                }
                                 break;
                             }
                         }
@@ -882,7 +1082,145 @@ public sealed class PdfDocumentSession : IDisposable
         _unmanagedDocBytes = newUnmanaged;
         _document = newDoc;
         FilePath = newFilePath;
+        ClearHiddenNativeAnnotations();
         InitializeMetadataAndPages();
+    }
+
+    private static unsafe bool TryExtractStampImage(
+        IntPtr doc,
+        IntPtr page,
+        IntPtr annot,
+        out byte[]? bgraPixels,
+        out int width,
+        out int height)
+    {
+        bgraPixels = null;
+        width = 0;
+        height = 0;
+
+        int objCount = PdfiumNative.FPDFAnnot_GetObjectCount(annot);
+        for (int o = 0; o < objCount; o++)
+        {
+            IntPtr obj = PdfiumNative.FPDFAnnot_GetObject(annot, o);
+            if (obj == IntPtr.Zero)
+            {
+                continue;
+            }
+
+            IntPtr bmp = PdfiumNative.FPDFImageObj_GetRenderedBitmap(doc, page, obj);
+            if (bmp == IntPtr.Zero)
+            {
+                bmp = PdfiumNative.FPDFImageObj_GetBitmap(obj);
+            }
+
+            if (bmp == IntPtr.Zero)
+            {
+                continue;
+            }
+
+            try
+            {
+                int w = PdfiumNative.FPDFBitmap_GetWidth(bmp);
+                int h = PdfiumNative.FPDFBitmap_GetHeight(bmp);
+                int stride = PdfiumNative.FPDFBitmap_GetStride(bmp);
+                var fmt = (FpdfBitmapFormat)PdfiumNative.FPDFBitmap_GetFormat(bmp);
+                IntPtr buf = PdfiumNative.FPDFBitmap_GetBuffer(bmp);
+                if (w <= 0 || h <= 0 || stride <= 0 || buf == IntPtr.Zero)
+                {
+                    continue;
+                }
+
+                byte[] output = new byte[w * h * 4];
+                byte* srcBase = (byte*)buf;
+                for (int y = 0; y < h; y++)
+                {
+                    byte* srcRow = srcBase + (y * stride);
+                    int dstRow = y * w * 4;
+                    switch (fmt)
+                    {
+                        case FpdfBitmapFormat.Bgra:
+                            for (int x = 0; x < w; x++)
+                            {
+                                int s = x * 4;
+                                int d = dstRow + s;
+                                byte a = srcRow[s + 3];
+                                if (a == 255)
+                                {
+                                    output[d] = srcRow[s];
+                                    output[d + 1] = srcRow[s + 1];
+                                    output[d + 2] = srcRow[s + 2];
+                                    output[d + 3] = 255;
+                                }
+                                else if (a == 0)
+                                {
+                                    output[d] = 0;
+                                    output[d + 1] = 0;
+                                    output[d + 2] = 0;
+                                    output[d + 3] = 0;
+                                }
+                                else
+                                {
+                                    output[d] = (byte)((srcRow[s] * a + 127) / 255);
+                                    output[d + 1] = (byte)((srcRow[s + 1] * a + 127) / 255);
+                                    output[d + 2] = (byte)((srcRow[s + 2] * a + 127) / 255);
+                                    output[d + 3] = a;
+                                }
+                            }
+                            break;
+
+                        case FpdfBitmapFormat.Bgrx:
+                            for (int x = 0; x < w; x++)
+                            {
+                                int s = x * 4;
+                                int d = dstRow + s;
+                                output[d] = srcRow[s];
+                                output[d + 1] = srcRow[s + 1];
+                                output[d + 2] = srcRow[s + 2];
+                                output[d + 3] = 255;
+                            }
+                            break;
+
+                        case FpdfBitmapFormat.Bgr:
+                            for (int x = 0; x < w; x++)
+                            {
+                                int s = x * 3;
+                                int d = dstRow + (x * 4);
+                                output[d] = srcRow[s];
+                                output[d + 1] = srcRow[s + 1];
+                                output[d + 2] = srcRow[s + 2];
+                                output[d + 3] = 255;
+                            }
+                            break;
+
+                        case FpdfBitmapFormat.Gray:
+                            for (int x = 0; x < w; x++)
+                            {
+                                byte v = srcRow[x];
+                                int d = dstRow + (x * 4);
+                                output[d] = v;
+                                output[d + 1] = v;
+                                output[d + 2] = v;
+                                output[d + 3] = 255;
+                            }
+                            break;
+
+                        default:
+                            continue;
+                    }
+                }
+
+                bgraPixels = output;
+                width = w;
+                height = h;
+                return true;
+            }
+            finally
+            {
+                PdfiumNative.FPDFBitmap_Destroy(bmp);
+            }
+        }
+
+        return false;
     }
 
     private static unsafe PdfAnnotationColor ReadAnnotColor(IntPtr annot, PdfAnnotationColor fallback)

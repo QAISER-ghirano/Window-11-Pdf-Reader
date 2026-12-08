@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("PDF Reader Contributors")]
 [assembly: AssemblyProduct("PDF Reader")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 PDF Reader Contributors")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace PdfReaderSetup
 {
@@ -29,7 +29,7 @@ namespace PdfReaderSetup
     internal static class InstallerEngine
     {
         public const string AppName = "PDF Reader";
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.1.0";
         public const string Publisher = "PDF Reader Contributors";
         public const string ExeName = "PDF Reader.exe";
         public const string UninstallerExeName = "Uninstall PDF Reader.exe";

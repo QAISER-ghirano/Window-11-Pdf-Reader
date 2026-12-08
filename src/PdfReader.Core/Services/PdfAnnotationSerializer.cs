@@ -145,7 +145,7 @@ public static class PdfAnnotationSerializer
 
                 if (hasDirtyAnnots && annots is not null)
                 {
-                    ApplyAnnotations(page, formHandle, annots);
+                    ApplyAnnotations(doc, page, formHandle, annots);
                 }
 
                 if (rotDeltaSteps != 0)
@@ -239,7 +239,7 @@ public static class PdfAnnotationSerializer
         }
     }
 
-    private static unsafe void ApplyAnnotations(IntPtr page, IntPtr formHandle, List<PdfAnnotationModel> annots)
+    private static unsafe void ApplyAnnotations(IntPtr doc, IntPtr page, IntPtr formHandle, List<PdfAnnotationModel> annots)
     {
         // Remove deleted (or modified existing annotations that we recreate cleanly) in descending index order
         var toRemove = annots
@@ -273,6 +273,12 @@ public static class PdfAnnotationSerializer
                     break;
                 case StickyNoteAnnotationModel note:
                     CreateStickyNoteAnnot(page, note);
+                    break;
+                case ShapeAnnotationModel shape:
+                    CreateShapeAnnot(page, shape);
+                    break;
+                case ImageAnnotationModel image:
+                    CreateImageAnnot(doc, page, image);
                     break;
             }
         }
@@ -453,6 +459,216 @@ public static class PdfAnnotationSerializer
             PdfiumNative.FPDFAnnot_SetColor(annot, (int)FpdfAnnotColorType.Color, model.Color.R, model.Color.G, model.Color.B, 255);
             PdfiumNative.FPDFAnnot_SetStringValue(annot, "Contents", model.Text ?? string.Empty);
             PdfiumNative.FPDFAnnot_SetStringValue(annot, "Name", "Comment");
+            PdfiumNative.FPDFAnnot_SetStringValue(annot, "T", model.Author);
+            PdfiumNative.FPDFAnnot_SetFlags(annot, (int)FpdfAnnotFlags.Print);
+        }
+        finally
+        {
+            PdfiumNative.FPDFPage_CloseAnnot(annot);
+        }
+    }
+
+    private static unsafe void CreateShapeAnnot(IntPtr page, ShapeAnnotationModel model)
+    {
+        byte strokeAlpha = (byte)Math.Clamp(Math.Round(model.Opacity * model.StrokeColor.A), 25, 255);
+
+        if (model.Kind == PdfShapeKind.Arrow)
+        {
+            IntPtr annot = PdfiumNative.FPDFPage_CreateAnnot(page, (int)FpdfAnnotSubtype.Ink);
+            if (annot == IntPtr.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                PdfiumNative.FPDFAnnot_SetColor(annot, (int)FpdfAnnotColorType.Color, model.StrokeColor.R, model.StrokeColor.G, model.StrokeColor.B, strokeAlpha);
+                PdfiumNative.FPDFAnnot_SetBorder(annot, 0f, 0f, (float)Math.Max(0.75, model.StrokeWidth));
+
+                var shaft = new FS_POINTF[]
+                {
+                    new() { X = (float)model.StartPoint.X, Y = (float)model.StartPoint.Y },
+                    new() { X = (float)model.EndPoint.X, Y = (float)model.EndPoint.Y }
+                };
+                fixed (FS_POINTF* sp = shaft)
+                {
+                    PdfiumNative.FPDFAnnot_AddInkStroke(annot, sp, (nuint)shaft.Length);
+                }
+
+                (PdfPoint wingL, PdfPoint wingR) = ShapeAnnotationModel.BuildArrowHeadPoints(model.StartPoint, model.EndPoint, model.StrokeWidth);
+                var head = new FS_POINTF[]
+                {
+                    new() { X = (float)wingL.X, Y = (float)wingL.Y },
+                    new() { X = (float)model.EndPoint.X, Y = (float)model.EndPoint.Y },
+                    new() { X = (float)wingR.X, Y = (float)wingR.Y }
+                };
+                fixed (FS_POINTF* hp = head)
+                {
+                    PdfiumNative.FPDFAnnot_AddInkStroke(annot, hp, (nuint)head.Length);
+                }
+
+                PdfRect bbox = model.GetBoundingBox();
+                var rect = new FS_RECTF
+                {
+                    Left = (float)bbox.MinX,
+                    Top = (float)bbox.MaxY,
+                    Right = (float)bbox.MaxX,
+                    Bottom = (float)bbox.MinY
+                };
+                PdfiumNative.FPDFAnnot_SetRect(annot, &rect);
+                PdfiumNative.FPDFAnnot_SetStringValue(annot, "Subj", "Arrow");
+                PdfiumNative.FPDFAnnot_SetStringValue(
+                    annot,
+                    "Contents",
+                    string.Create(CultureInfo.InvariantCulture, $"{model.StartPoint.X:0.##},{model.StartPoint.Y:0.##},{model.EndPoint.X:0.##},{model.EndPoint.Y:0.##}"));
+                PdfiumNative.FPDFAnnot_SetStringValue(annot, "T", model.Author);
+                PdfiumNative.FPDFAnnot_SetFlags(annot, (int)FpdfAnnotFlags.Print);
+            }
+            finally
+            {
+                PdfiumNative.FPDFPage_CloseAnnot(annot);
+            }
+            return;
+        }
+
+        FpdfAnnotSubtype subtype = model.Kind == PdfShapeKind.Ellipse
+            ? FpdfAnnotSubtype.Circle
+            : FpdfAnnotSubtype.Square;
+
+        IntPtr shapeAnnot = PdfiumNative.FPDFPage_CreateAnnot(page, (int)subtype);
+        if (shapeAnnot == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            PdfRect bounds = model.ShapeBounds;
+            var rect = new FS_RECTF
+            {
+                Left = (float)bounds.MinX,
+                Top = (float)bounds.MaxY,
+                Right = (float)bounds.MaxX,
+                Bottom = (float)bounds.MinY
+            };
+            PdfiumNative.FPDFAnnot_SetRect(shapeAnnot, &rect);
+
+            if (model.FillColor is { A: > 0 } fill)
+            {
+                double t = fill.A / 255.0;
+                byte fr = (byte)Math.Clamp(Math.Round(255.0 * (1.0 - t) + fill.R * t), 0, 255);
+                byte fg = (byte)Math.Clamp(Math.Round(255.0 * (1.0 - t) + fill.G * t), 0, 255);
+                byte fb = (byte)Math.Clamp(Math.Round(255.0 * (1.0 - t) + fill.B * t), 0, 255);
+                PdfiumNative.FPDFAnnot_SetColor(shapeAnnot, (int)FpdfAnnotColorType.InteriorColor, fr, fg, fb, strokeAlpha);
+            }
+
+            PdfiumNative.FPDFAnnot_SetColor(shapeAnnot, (int)FpdfAnnotColorType.Color, model.StrokeColor.R, model.StrokeColor.G, model.StrokeColor.B, strokeAlpha);
+            PdfiumNative.FPDFAnnot_SetBorder(shapeAnnot, 0f, 0f, (float)Math.Max(0.75, model.StrokeWidth));
+            PdfiumNative.FPDFAnnot_SetStringValue(shapeAnnot, "Subj", model.Kind == PdfShapeKind.Ellipse ? "Circle" : "Rectangle");
+            PdfiumNative.FPDFAnnot_SetStringValue(shapeAnnot, "T", model.Author);
+            PdfiumNative.FPDFAnnot_SetFlags(shapeAnnot, (int)FpdfAnnotFlags.Print);
+        }
+        finally
+        {
+            PdfiumNative.FPDFPage_CloseAnnot(shapeAnnot);
+        }
+    }
+
+    private static unsafe void CreateImageAnnot(IntPtr doc, IntPtr page, ImageAnnotationModel model)
+    {
+        if (model.PixelWidth <= 0 || model.PixelHeight <= 0 ||
+            model.BgraPixels.Length < model.PixelWidth * model.PixelHeight * 4)
+        {
+            return;
+        }
+
+        IntPtr annot = PdfiumNative.FPDFPage_CreateAnnot(page, (int)FpdfAnnotSubtype.Stamp);
+        if (annot == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            PdfRect b = model.Bounds.Normalized();
+            if (b.Width < 1 || b.Height < 1)
+            {
+                return;
+            }
+
+            var rect = new FS_RECTF
+            {
+                Left = (float)b.MinX,
+                Top = (float)b.MaxY,
+                Right = (float)b.MaxX,
+                Bottom = (float)b.MinY
+            };
+            PdfiumNative.FPDFAnnot_SetRect(annot, &rect);
+
+            // Convert premultiplied BGRA8 -> straight BGRA8 for PDFium's image encoder
+            int byteLen = model.PixelWidth * model.PixelHeight * 4;
+            byte[] straightBgra = new byte[byteLen];
+            for (int i = 0; i < byteLen; i += 4)
+            {
+                byte a = model.BgraPixels[i + 3];
+                if (a == 255)
+                {
+                    straightBgra[i] = model.BgraPixels[i];
+                    straightBgra[i + 1] = model.BgraPixels[i + 1];
+                    straightBgra[i + 2] = model.BgraPixels[i + 2];
+                    straightBgra[i + 3] = 255;
+                }
+                else if (a == 0)
+                {
+                    straightBgra[i] = 0;
+                    straightBgra[i + 1] = 0;
+                    straightBgra[i + 2] = 0;
+                    straightBgra[i + 3] = 0;
+                }
+                else
+                {
+                    straightBgra[i] = (byte)Math.Min(255, (model.BgraPixels[i] * 255 + (a / 2)) / a);
+                    straightBgra[i + 1] = (byte)Math.Min(255, (model.BgraPixels[i + 1] * 255 + (a / 2)) / a);
+                    straightBgra[i + 2] = (byte)Math.Min(255, (model.BgraPixels[i + 2] * 255 + (a / 2)) / a);
+                    straightBgra[i + 3] = a;
+                }
+            }
+
+            IntPtr imageObj = PdfiumNative.FPDFPageObj_NewImageObj(doc);
+            if (imageObj == IntPtr.Zero)
+            {
+                return;
+            }
+
+            int stride = model.PixelWidth * 4;
+            fixed (byte* pixelPtr = straightBgra)
+            {
+                IntPtr bitmap = PdfiumNative.FPDFBitmap_CreateEx(
+                    model.PixelWidth,
+                    model.PixelHeight,
+                    (int)FpdfBitmapFormat.Bgra,
+                    (IntPtr)pixelPtr,
+                    stride);
+
+                if (bitmap == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                try
+                {
+                    IntPtr localPage = page;
+                    PdfiumNative.FPDFImageObj_SetBitmap(&localPage, 1, imageObj, bitmap);
+                    PdfiumNative.FPDFImageObj_SetMatrix(imageObj, b.Width, 0, 0, b.Height, b.MinX, b.MinY);
+                    PdfiumNative.FPDFAnnot_AppendObject(annot, imageObj);
+                }
+                finally
+                {
+                    PdfiumNative.FPDFBitmap_Destroy(bitmap);
+                }
+            }
+
+            PdfiumNative.FPDFAnnot_SetStringValue(annot, "Subj", "Image");
             PdfiumNative.FPDFAnnot_SetStringValue(annot, "T", model.Author);
             PdfiumNative.FPDFAnnot_SetFlags(annot, (int)FpdfAnnotFlags.Print);
         }

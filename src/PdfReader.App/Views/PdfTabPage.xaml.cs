@@ -8,11 +8,16 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using PdfReader.App.Services;
 using PdfReader.App.ViewModels;
 using PdfReader.App.Views.Controls;
+using PdfReader.App.Views.Dialogs;
 using PdfReader.Core.Models;
 using PdfReader.Core.Pdfium;
 using PdfReader.Core.Services;
 using System.ComponentModel;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics.Imaging;
+using Windows.Storage;
+using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
@@ -35,6 +40,8 @@ public sealed partial class PdfTabPage : UserControl
     private EventHandler<int>? _scrollToPageHandler;
     private EventHandler<SearchMatch>? _navMatchHandler;
     private EventHandler<int>? _pageOverlayHandler;
+    private EventHandler<int>? _pageRenderInvalidatedHandler;
+    private EventHandler? _pasteImageHandler;
     private EventHandler? _openFileHandler;
     private EventHandler? _saveHandler;
     private EventHandler? _saveAsHandler;
@@ -52,6 +59,10 @@ public sealed partial class PdfTabPage : UserControl
     private bool _isFullScreen;
     private bool _isToolbarPinned = true;
     private bool _disposedForTabClose;
+    private bool _isDraggingFloatingBar;
+    private Windows.Foundation.Point _floatingBarDragStart;
+    private double _floatingBarOriginX;
+    private double _floatingBarOriginY;
 
     public PdfTabViewModel ViewModel
     {
@@ -139,7 +150,14 @@ public sealed partial class PdfTabPage : UserControl
         _attachedViewModel = ViewModel;
         _vmPropertyChangedHandler = (_, e) =>
         {
-            if (e.PropertyName is nameof(PdfTabViewModel.ActiveTool) or nameof(PdfTabViewModel.HasDocument))
+            if (e.PropertyName is nameof(PdfTabViewModel.ActiveTool) or
+                nameof(PdfTabViewModel.HasDocument) or
+                nameof(PdfTabViewModel.IsFreehandHighlighter) or
+                nameof(PdfTabViewModel.ActiveShapeKind) or
+                nameof(PdfTabViewModel.SelectedPenPresetIndex) or
+                nameof(PdfTabViewModel.SelectedHighlighterPresetIndex) or
+                nameof(PdfTabViewModel.InkColor) or
+                nameof(PdfTabViewModel.HighlightColor))
             {
                 SyncActiveToolUi();
             }
@@ -191,6 +209,31 @@ public sealed partial class PdfTabPage : UserControl
                 App.WriteCrashLog("PageOverlayChanged", ex);
             }
         };
+        _pageRenderInvalidatedHandler = async (_, pageIdx) =>
+        {
+            try
+            {
+                if (_activePageViews.TryGetValue(pageIdx, out PdfPageView? pv))
+                {
+                    await pv.ForceReRenderAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("PageRenderInvalidated", ex);
+            }
+        };
+        _pasteImageHandler = async (_, _) =>
+        {
+            try
+            {
+                await PasteImageFromClipboardAsync();
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("PasteImageRequested", ex);
+            }
+        };
         _openFileHandler = (_, _) => OpenFileRequested?.Invoke(this, EventArgs.Empty);
         _saveHandler = (_, _) => SaveRequested?.Invoke(this, EventArgs.Empty);
         _saveAsHandler = (_, _) => SaveAsRequested?.Invoke(this, EventArgs.Empty);
@@ -217,6 +260,8 @@ public sealed partial class PdfTabPage : UserControl
         _attachedViewModel.ScrollToPageRequested += _scrollToPageHandler;
         _attachedViewModel.NavigateToSearchMatchRequested += _navMatchHandler;
         _attachedViewModel.PageOverlayChanged += _pageOverlayHandler;
+        _attachedViewModel.PageRenderInvalidated += _pageRenderInvalidatedHandler;
+        _attachedViewModel.PasteImageRequested += _pasteImageHandler;
         _attachedViewModel.OpenFileRequested += _openFileHandler;
         _attachedViewModel.SaveRequested += _saveHandler;
         _attachedViewModel.SaveAsRequested += _saveAsHandler;
@@ -246,6 +291,10 @@ public sealed partial class PdfTabPage : UserControl
                 _attachedViewModel.NavigateToSearchMatchRequested -= _navMatchHandler;
             if (_pageOverlayHandler is not null)
                 _attachedViewModel.PageOverlayChanged -= _pageOverlayHandler;
+            if (_pageRenderInvalidatedHandler is not null)
+                _attachedViewModel.PageRenderInvalidated -= _pageRenderInvalidatedHandler;
+            if (_pasteImageHandler is not null)
+                _attachedViewModel.PasteImageRequested -= _pasteImageHandler;
             if (_openFileHandler is not null)
                 _attachedViewModel.OpenFileRequested -= _openFileHandler;
             if (_saveHandler is not null)
@@ -291,9 +340,43 @@ public sealed partial class PdfTabPage : UserControl
         PdfAnnotationTool tool = ViewModel.ActiveTool;
         HighlightToolButton.IsChecked = tool == PdfAnnotationTool.Highlight;
         DrawToolButton.IsChecked = tool == PdfAnnotationTool.Draw;
+        ShapesToolButton.IsChecked = ViewModel.IsShapeToolActive;
         EraseToolButton.IsChecked = tool == PdfAnnotationTool.Erase;
         AddTextToolButton.IsChecked = tool == PdfAnnotationTool.AddText;
         AddNoteToolButton.IsChecked = tool == PdfAnnotationTool.AddNote;
+
+        ShapesToolIcon.Glyph = ViewModel.ActiveShapeKind switch
+        {
+            PdfShapeKind.Ellipse => "\uEA3A",
+            PdfShapeKind.Arrow => "\uE72A",
+            _ => "\uF158"
+        };
+
+        // Sync floating quick-annotation bar states & live swatch colors
+        FloatCursorBtn.IsChecked = tool == PdfAnnotationTool.Cursor;
+        FloatHighlighter1Btn.IsChecked = tool == PdfAnnotationTool.Highlight && ViewModel.SelectedHighlighterPresetIndex == 0;
+        FloatHighlighter2Btn.IsChecked = tool == PdfAnnotationTool.Highlight && ViewModel.SelectedHighlighterPresetIndex == 1;
+        FloatPen1Btn.IsChecked = tool == PdfAnnotationTool.Draw && ViewModel.SelectedPenPresetIndex == 0;
+        FloatPen2Btn.IsChecked = tool == PdfAnnotationTool.Draw && ViewModel.SelectedPenPresetIndex == 1;
+        FloatEraserBtn.IsChecked = tool == PdfAnnotationTool.Erase;
+        FloatRectBtn.IsChecked = tool == PdfAnnotationTool.ShapeRectangle;
+        FloatArrowBtn.IsChecked = tool == PdfAnnotationTool.ShapeArrow;
+
+        if (ViewModel.HighlighterPresets.Count >= 2)
+        {
+            PdfAnnotationColor h1 = ViewModel.HighlighterPresets[0].Color;
+            PdfAnnotationColor h2 = ViewModel.HighlighterPresets[1].Color;
+            FloatHighlighter1Dot.Background = new SolidColorBrush(Color.FromArgb(255, h1.R, h1.G, h1.B));
+            FloatHighlighter2Dot.Background = new SolidColorBrush(Color.FromArgb(255, h2.R, h2.G, h2.B));
+        }
+
+        if (ViewModel.PenPresets.Count >= 2)
+        {
+            PdfAnnotationColor p1 = ViewModel.PenPresets[0].Color;
+            PdfAnnotationColor p2 = ViewModel.PenPresets[1].Color;
+            FloatPen1Dot.Background = new SolidColorBrush(Color.FromArgb(255, p1.R, p1.G, p1.B));
+            FloatPen2Dot.Background = new SolidColorBrush(Color.FromArgb(255, p2.R, p2.G, p2.B));
+        }
 
         foreach (PdfPageView pv in _activePageViews.Values)
         {
@@ -308,10 +391,15 @@ public sealed partial class PdfTabPage : UserControl
 
         ActiveToolHintText.Text = tool switch
         {
-            PdfAnnotationTool.Highlight => "Highlight — drag over text or an area to highlight (Esc to finish)",
-            PdfAnnotationTool.AddText => "Add text — click anywhere on a page to place a text box (Esc to finish)",
+            PdfAnnotationTool.Highlight => ViewModel.IsFreehandHighlighter
+                ? "Freehand Highlighter — drag freely to highlight (Esc to finish)"
+                : "Highlight — drag over text or an area to highlight (Esc to finish)",
+            PdfAnnotationTool.AddText => "Write on PDF — click anywhere on a page to start typing (Esc to finish)",
             PdfAnnotationTool.Draw => "Draw — drag to ink on the page (Esc to finish)",
-            PdfAnnotationTool.Erase => "Erase — click or drag over highlights, ink, or text boxes",
+            PdfAnnotationTool.ShapeRectangle => "Rectangle — drag to draw; drag shape to move or resize (Shift for square, Esc to finish)",
+            PdfAnnotationTool.ShapeEllipse => "Circle — drag to draw; drag shape to move or resize (Shift for circle, Esc to finish)",
+            PdfAnnotationTool.ShapeArrow => "Arrow — drag to draw; drag shaft or endpoints to move/reshape (Shift snaps 45°)",
+            PdfAnnotationTool.Erase => "Erase — click or drag over any new or saved highlight, ink, shape, image, or text",
             PdfAnnotationTool.AddNote => "Add comment — click on a page to place a comment note",
             _ => string.Empty
         };
@@ -541,6 +629,8 @@ public sealed partial class PdfTabPage : UserControl
                 pv = _recycledPool.Count > 0 ? _recycledPool.Dequeue() : new PdfPageView();
                 pv.ReadAloudFromPageRequested -= OnPageReadAloudRequested;
                 pv.ReadAloudFromPageRequested += OnPageReadAloudRequested;
+                pv.PasteImageAtPointRequested -= OnPagePasteImageAtPointRequested;
+                pv.PasteImageAtPointRequested += OnPagePasteImageAtPointRequested;
                 _activePageViews[slot.PageIndex] = pv;
                 PagesHostCanvas.Children.Add(pv);
             }
@@ -779,6 +869,75 @@ public sealed partial class PdfTabPage : UserControl
         SyncActiveToolUi();
     }
 
+    private void OnShapesToolClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.IsShapeToolActive)
+        {
+            ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+        }
+        else
+        {
+            ViewModel.SelectShape(ViewModel.ActiveShapeKind, activateTool: true);
+        }
+        SyncActiveToolUi();
+    }
+
+    private void OnShapeKindClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string tag } && Enum.TryParse<PdfShapeKind>(tag, out PdfShapeKind kind))
+        {
+            ViewModel.SelectShape(kind, activateTool: true);
+            SyncActiveToolUi();
+            ShapesOptionsFlyout.Hide();
+        }
+    }
+
+    private void OnShapeSwatchClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string hex })
+        {
+            ViewModel.ShapeStrokeColor = PdfAnnotationColor.FromHex(hex);
+            ViewModel.SelectShape(ViewModel.ActiveShapeKind, activateTool: true);
+            SyncActiveToolUi();
+            ShapesOptionsFlyout.Hide();
+        }
+    }
+
+    private void OnPenPresetClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string idxStr } && int.TryParse(idxStr, out int idx))
+        {
+            ViewModel.SelectPenPreset(idx, activateTool: true);
+            SyncActiveToolUi();
+            InkOptionsFlyout.Hide();
+        }
+    }
+
+    private void OnHighlighterPresetClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string idxStr } && int.TryParse(idxStr, out int idx))
+        {
+            ViewModel.SelectHighlighterPreset(idx, activateTool: true);
+            SyncActiveToolUi();
+            HighlightOptionsFlyout.Hide();
+        }
+    }
+
+    private async void OnCustomizeContextMenuClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (XamlRoot is not null)
+            {
+                await ContextMenuEditorDialog.ShowAsync(XamlRoot);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.WriteCrashLog("OnCustomizeContextMenuClick", ex);
+        }
+    }
+
     private void OnEraseToolClick(object sender, RoutedEventArgs e)
     {
         ViewModel.SelectToolCommand.Execute(PdfAnnotationTool.Erase);
@@ -799,6 +958,319 @@ public sealed partial class PdfTabPage : UserControl
 
     private void OnExitToolModeClick(object sender, RoutedEventArgs e) =>
         ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+
+    // Floating quick-annotation menu bar handlers
+    private void OnFloatCursorClick(object sender, RoutedEventArgs e)
+    {
+        ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+        SyncActiveToolUi();
+    }
+
+    private void OnFloatHighlighter1Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.ActiveTool == PdfAnnotationTool.Highlight && ViewModel.SelectedHighlighterPresetIndex == 0)
+        {
+            ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+        }
+        else
+        {
+            ViewModel.SelectHighlighterPreset(0, activateTool: true);
+        }
+        SyncActiveToolUi();
+    }
+
+    private void OnFloatHighlighter2Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.ActiveTool == PdfAnnotationTool.Highlight && ViewModel.SelectedHighlighterPresetIndex == 1)
+        {
+            ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+        }
+        else
+        {
+            ViewModel.SelectHighlighterPreset(1, activateTool: true);
+        }
+        SyncActiveToolUi();
+    }
+
+    private void OnFloatPen1Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.ActiveTool == PdfAnnotationTool.Draw && ViewModel.SelectedPenPresetIndex == 0)
+        {
+            ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+        }
+        else
+        {
+            ViewModel.SelectPenPreset(0, activateTool: true);
+        }
+        SyncActiveToolUi();
+    }
+
+    private void OnFloatPen2Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.ActiveTool == PdfAnnotationTool.Draw && ViewModel.SelectedPenPresetIndex == 1)
+        {
+            ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+        }
+        else
+        {
+            ViewModel.SelectPenPreset(1, activateTool: true);
+        }
+        SyncActiveToolUi();
+    }
+
+    private void OnFloatEraserClick(object sender, RoutedEventArgs e)
+    {
+        ViewModel.SelectToolCommand.Execute(PdfAnnotationTool.Erase);
+        SyncActiveToolUi();
+    }
+
+    private void OnFloatRectangleClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.ActiveTool == PdfAnnotationTool.ShapeRectangle)
+        {
+            ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+        }
+        else
+        {
+            ViewModel.SelectShape(PdfShapeKind.Rectangle, activateTool: true);
+        }
+        SyncActiveToolUi();
+    }
+
+    private void OnFloatArrowClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.ActiveTool == PdfAnnotationTool.ShapeArrow)
+        {
+            ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+        }
+        else
+        {
+            ViewModel.SelectShape(PdfShapeKind.Arrow, activateTool: true);
+        }
+        SyncActiveToolUi();
+    }
+
+    private void OnFloatingBarDragPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _isDraggingFloatingBar = true;
+        _floatingBarDragStart = e.GetCurrentPoint(ViewportContainer).Position;
+        _floatingBarOriginX = FloatingBarTransform.X;
+        _floatingBarOriginY = FloatingBarTransform.Y;
+        FloatingBarDragHandle.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnFloatingBarDragMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingFloatingBar)
+        {
+            return;
+        }
+
+        Windows.Foundation.Point pos = e.GetCurrentPoint(ViewportContainer).Position;
+        double dx = pos.X - _floatingBarDragStart.X;
+        double dy = pos.Y - _floatingBarDragStart.Y;
+        double maxX = Math.Max(0, (ViewportContainer.ActualWidth - FloatingAnnotationBar.ActualWidth) / 2.0 - 8);
+        double maxUp = Math.Max(0, ViewportContainer.ActualHeight - 90);
+        FloatingBarTransform.X = Math.Clamp(_floatingBarOriginX + dx, -maxX, maxX);
+        FloatingBarTransform.Y = Math.Clamp(_floatingBarOriginY + dy, -maxUp, 14);
+        e.Handled = true;
+    }
+
+    private void OnFloatingBarDragReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingFloatingBar)
+        {
+            return;
+        }
+        _isDraggingFloatingBar = false;
+        FloatingBarDragHandle.ReleasePointerCapture(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnFloatingBarDragDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        FloatingBarTransform.X = 0;
+        FloatingBarTransform.Y = 0;
+        e.Handled = true;
+    }
+
+    private async void OnPagePasteImageAtPointRequested(object? sender, (int PageIndex, PdfPoint PdfPos) args)
+    {
+        try
+        {
+            await PasteImageFromClipboardAsync(args.PageIndex, args.PdfPos);
+        }
+        catch (Exception ex)
+        {
+            App.WriteCrashLog("OnPagePasteImageAtPointRequested", ex);
+        }
+    }
+
+    public async Task PasteImageFromClipboardAsync(int? explicitPageIndex = null, PdfPoint? explicitPdfCenter = null)
+    {
+        if (!ViewModel.CanAnnotate || ViewModel.Session is null || ViewModel.Session.PageCount == 0)
+        {
+            return;
+        }
+
+        DataPackageView? content;
+        try
+        {
+            content = Clipboard.GetContent();
+        }
+        catch
+        {
+            content = null;
+        }
+
+        if (content is null)
+        {
+            ShowTransientBanner("Clipboard is empty — copy an image or screenshot first.");
+            return;
+        }
+
+        byte[]? bgraPixels = null;
+        int pixelW = 0;
+        int pixelH = 0;
+
+        if (content.Contains(StandardDataFormats.Bitmap))
+        {
+            RandomAccessStreamReference bmpRef = await content.GetBitmapAsync();
+            using IRandomAccessStreamWithContentType stream = await bmpRef.OpenReadAsync();
+            (bgraPixels, pixelW, pixelH) = await DecodeStreamToPremultipliedBgraAsync(stream);
+        }
+        else if (content.Contains(StandardDataFormats.StorageItems))
+        {
+            IReadOnlyList<IStorageItem> items = await content.GetStorageItemsAsync();
+            foreach (IStorageItem item in items)
+            {
+                if (item is StorageFile file)
+                {
+                    string ext = Path.GetExtension(file.Name).ToLowerInvariant();
+                    if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp" or ".tif" or ".tiff")
+                    {
+                        using IRandomAccessStream stream = await file.OpenAsync(FileAccessMode.Read);
+                        (bgraPixels, pixelW, pixelH) = await DecodeStreamToPremultipliedBgraAsync(stream);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (bgraPixels is null || pixelW <= 0 || pixelH <= 0)
+        {
+            ShowTransientBanner("No image found in clipboard — copy an image or take a screenshot first.");
+            return;
+        }
+
+        int pageIdx = explicitPageIndex ?? Math.Clamp(ViewModel.CurrentPage - 1, 0, ViewModel.Session.PageCount - 1);
+        PdfPageInfo pageInfo = ViewModel.Session.Pages[pageIdx];
+
+        double targetW = Math.Min(pageInfo.WidthPoints * 0.45, Math.Max(96.0, pixelW * 0.48));
+        double aspect = pixelH / (double)pixelW;
+        double targetH = targetW * aspect;
+        if (targetH > pageInfo.HeightPoints * 0.55)
+        {
+            targetH = pageInfo.HeightPoints * 0.55;
+            targetW = targetH / aspect;
+        }
+
+        double centerX;
+        double centerY;
+        if (explicitPdfCenter is { } pt)
+        {
+            centerX = pt.X;
+            centerY = pt.Y;
+        }
+        else
+        {
+            centerX = pageInfo.WidthPoints / 2.0;
+            centerY = pageInfo.HeightPoints / 2.0;
+            // Place near the vertical center of the user's current scroll viewport on this page
+            PageLayoutSlot slot = _layoutSlots.FirstOrDefault(s => s.PageIndex == pageIdx);
+            if (slot.Height > 0 && DocumentScrollViewer.ViewportHeight > 0)
+            {
+                double visibleMidDipY = (DocumentScrollViewer.VerticalOffset + DocumentScrollViewer.ViewportHeight / 2.0) - slot.Top;
+                double clampedDipY = Math.Clamp(visibleMidDipY, 40, Math.Max(40, slot.Height - 40));
+                double clampedDipX = slot.Width / 2.0;
+                PdfPoint visiblePdf = pageInfo.DipToPdf(clampedDipX, clampedDipY, ViewModel.UserRotationDeltaDegrees, _effectiveDipScale);
+                centerX = visiblePdf.X;
+                centerY = visiblePdf.Y;
+            }
+        }
+
+        double minX = Math.Clamp(centerX - targetW / 2.0, 12.0, Math.Max(12.0, pageInfo.WidthPoints - targetW - 12.0));
+        double minY = Math.Clamp(centerY - targetH / 2.0, 12.0, Math.Max(12.0, pageInfo.HeightPoints - targetH - 12.0));
+        var bounds = new PdfRect(minX, minY + targetH, minX + targetW, minY);
+
+        var imgAnnot = new ImageAnnotationModel
+        {
+            PageIndex = pageIdx,
+            Bounds = bounds,
+            BgraPixels = bgraPixels,
+            PixelWidth = pixelW,
+            PixelHeight = pixelH,
+            Opacity = 1.0
+        };
+
+        ViewModel.AddAnnotationWithUndo(imgAnnot);
+        if (ViewModel.ActiveTool != PdfAnnotationTool.Cursor)
+        {
+            ViewModel.ActiveTool = PdfAnnotationTool.Cursor;
+        }
+    }
+
+    private static async Task<(byte[]? Pixels, int Width, int Height)> DecodeStreamToPremultipliedBgraAsync(IRandomAccessStream stream)
+    {
+        BitmapDecoder decoder = await BitmapDecoder.CreateAsync(stream);
+        uint origW = decoder.PixelWidth;
+        uint origH = decoder.PixelHeight;
+        if (origW == 0 || origH == 0)
+        {
+            return (null, 0, 0);
+        }
+
+        const uint maxDim = 1600;
+        uint scaledW = origW;
+        uint scaledH = origH;
+        if (origW > maxDim || origH > maxDim)
+        {
+            double ratio = Math.Min(maxDim / (double)origW, maxDim / (double)origH);
+            scaledW = Math.Max(1, (uint)Math.Round(origW * ratio));
+            scaledH = Math.Max(1, (uint)Math.Round(origH * ratio));
+        }
+
+        var transform = new BitmapTransform
+        {
+            ScaledWidth = scaledW,
+            ScaledHeight = scaledH,
+            InterpolationMode = BitmapInterpolationMode.Fant
+        };
+
+        PixelDataProvider provider = await decoder.GetPixelDataAsync(
+            BitmapPixelFormat.Bgra8,
+            BitmapAlphaMode.Premultiplied,
+            transform,
+            ExifOrientationMode.RespectExifOrientation,
+            ColorManagementMode.DoNotColorManage);
+
+        byte[] pixels = provider.DetachPixelData();
+        return (pixels, (int)scaledW, (int)scaledH);
+    }
+
+    private void ShowTransientBanner(string message)
+    {
+        ActiveToolHintText.Text = message;
+        ActiveToolHintBanner.Visibility = Visibility.Visible;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.6) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            SyncActiveToolUi();
+        };
+        timer.Start();
+    }
 
     private void OnHighlightSwatchClick(object sender, RoutedEventArgs e)
     {
@@ -1019,6 +1491,20 @@ public sealed partial class PdfTabPage : UserControl
         }
         ViewModel.RedoCommand.Execute(null);
         args.Handled = true;
+    }
+
+    private void OnAccelPaste(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (FocusManager.GetFocusedElement(XamlRoot) is TextBox)
+        {
+            return;
+        }
+
+        if (ViewModel.CanAnnotate)
+        {
+            args.Handled = true;
+            _ = PasteImageFromClipboardAsync();
+        }
     }
 
     private void OnAccelZoomIn(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)

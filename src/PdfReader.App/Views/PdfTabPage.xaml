@@ -23,6 +23,7 @@
             <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="OnAccelFind" />
             <KeyboardAccelerator Key="Z" Modifiers="Control" Invoked="OnAccelUndo" />
             <KeyboardAccelerator Key="Y" Modifiers="Control" Invoked="OnAccelRedo" />
+            <KeyboardAccelerator Key="V" Modifiers="Control" Invoked="OnAccelPaste" />
             <KeyboardAccelerator Key="Add" Modifiers="Control" Invoked="OnAccelZoomIn" />
             <KeyboardAccelerator Key="Subtract" Modifiers="Control" Invoked="OnAccelZoomOut" />
             <KeyboardAccelerator Key="Number0" Modifiers="Control" Invoked="OnAccelResetZoom" />
@@ -248,7 +249,7 @@
                             IsChecked="{x:Bind IsToolActive(ViewModel.ActiveTool, 'Highlight'), Mode=OneWay}"
                             IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                             Click="OnHighlightToolClick"
-                            ToolTipService.ToolTip="Highlight"
+                            ToolTipService.ToolTip="Highlight (text or freehand marker)"
                             AutomationProperties.Name="Highlight tool">
                             <FontIcon Glyph="&#xE7E6;" FontSize="15" />
                         </ToggleButton>
@@ -258,7 +259,7 @@
                             Padding="3,6"
                             MinWidth="18"
                             IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
-                            ToolTipService.ToolTip="Highlight color and opacity"
+                            ToolTipService.ToolTip="Highlighter presets, colors, opacity &amp; freehand mode"
                             AutomationProperties.Name="Highlight options">
                             <FontIcon Glyph="&#xE70D;" FontSize="9" />
                             <Button.Flyout>
@@ -266,14 +267,44 @@
                                     <Flyout.SystemBackdrop>
                                         <DesktopAcrylicBackdrop />
                                     </Flyout.SystemBackdrop>
-                                    <StackPanel Width="210" Spacing="10">
-                                        <TextBlock Text="Highlight color" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FFFFEB3B" Click="OnHighlightSwatchClick" Tag="#FFFFEB3B" AutomationProperties.Name="Yellow" />
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF76FF7A" Click="OnHighlightSwatchClick" Tag="#FF76FF7A" AutomationProperties.Name="Green" />
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF4FE3FF" Click="OnHighlightSwatchClick" Tag="#FF4FE3FF" AutomationProperties.Name="Cyan" />
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FFFF8AC8" Click="OnHighlightSwatchClick" Tag="#FFFF8AC8" AutomationProperties.Name="Pink" />
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FFEF5350" Click="OnHighlightSwatchClick" Tag="#FFEF5350" AutomationProperties.Name="Red" />
+                                    <StackPanel Width="256" Spacing="10">
+                                        <TextBlock Text="Highlighter presets" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,5" Click="OnHighlighterPresetClick" Tag="0">
+                                                <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                    <Ellipse Width="10" Height="10" Fill="#FFFFEB3B" Stroke="#80000000" StrokeThickness="1" />
+                                                    <TextBlock Text="Yellow" FontSize="11" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,5" Click="OnHighlighterPresetClick" Tag="1">
+                                                <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                    <Ellipse Width="10" Height="10" Fill="#FF76FF7A" Stroke="#80000000" StrokeThickness="1" />
+                                                    <TextBlock Text="Green" FontSize="11" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="2" HorizontalAlignment="Stretch" Padding="6,5" Click="OnHighlighterPresetClick" Tag="2">
+                                                <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                    <Ellipse Width="10" Height="10" Fill="#FFFF8AC8" Stroke="#80000000" StrokeThickness="1" />
+                                                    <TextBlock Text="Marker" FontSize="11" />
+                                                </StackPanel>
+                                            </Button>
+                                        </Grid>
+                                        <TextBlock Text="Color palette" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" />
+                                        <StackPanel Spacing="6">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button Width="26" Height="26" Padding="0" CornerRadius="13" Background="#FFFFEB3B" Click="OnHighlightSwatchClick" Tag="#FFFFEB3B" AutomationProperties.Name="Yellow" />
+                                                <Button Width="26" Height="26" Padding="0" CornerRadius="13" Background="#FF76FF7A" Click="OnHighlightSwatchClick" Tag="#FF76FF7A" AutomationProperties.Name="Green" />
+                                                <Button Width="26" Height="26" Padding="0" CornerRadius="13" Background="#FF4FE3FF" Click="OnHighlightSwatchClick" Tag="#FF4FE3FF" AutomationProperties.Name="Cyan" />
+                                                <Button Width="26" Height="26" Padding="0" CornerRadius="13" Background="#FFFF8AC8" Click="OnHighlightSwatchClick" Tag="#FFFF8AC8" AutomationProperties.Name="Pink" />
+                                                <Button Width="26" Height="26" Padding="0" CornerRadius="13" Background="#FFEF5350" Click="OnHighlightSwatchClick" Tag="#FFEF5350" AutomationProperties.Name="Red" />
+                                                <Button Width="26" Height="26" Padding="0" CornerRadius="13" Background="#FFFF9800" Click="OnHighlightSwatchClick" Tag="#FFFF9800" AutomationProperties.Name="Orange" />
+                                                <Button Width="26" Height="26" Padding="0" CornerRadius="13" Background="#FFC5A3FF" Click="OnHighlightSwatchClick" Tag="#FFC5A3FF" AutomationProperties.Name="Lavender" />
+                                            </StackPanel>
                                         </StackPanel>
                                         <Slider
                                             Header="Opacity"
@@ -281,6 +312,16 @@
                                             Maximum="0.9"
                                             StepFrequency="0.05"
                                             Value="{x:Bind ViewModel.HighlightOpacity, Mode=TwoWay}" />
+                                        <CheckBox
+                                            Content="Freehand highlighter stroke"
+                                            IsChecked="{x:Bind ViewModel.IsFreehandHighlighter, Mode=TwoWay}" />
+                                        <Slider
+                                            Header="Freehand width"
+                                            Minimum="8"
+                                            Maximum="36"
+                                            StepFrequency="2"
+                                            Visibility="{x:Bind ViewModel.IsFreehandHighlighter, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"
+                                            Value="{x:Bind ViewModel.FreehandHighlighterWidth, Mode=TwoWay}" />
                                     </StackPanel>
                                 </Flyout>
                             </Button.Flyout>
@@ -292,7 +333,7 @@
                             IsChecked="{x:Bind IsToolActive(ViewModel.ActiveTool, 'Draw'), Mode=OneWay}"
                             IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                             Click="OnDrawToolClick"
-                            ToolTipService.ToolTip="Draw (Mouse, Touch &amp; Windows Ink)"
+                            ToolTipService.ToolTip="Draw with Pen (Mouse, Touch &amp; Windows Ink)"
                             AutomationProperties.Name="Draw tool">
                             <FontIcon Glyph="&#xEE56;" FontSize="15" />
                         </ToggleButton>
@@ -302,7 +343,7 @@
                             Padding="3,6"
                             MinWidth="18"
                             IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
-                            ToolTipService.ToolTip="Pen color and thickness"
+                            ToolTipService.ToolTip="Pen presets, colors, thickness &amp; opacity"
                             AutomationProperties.Name="Draw options">
                             <FontIcon Glyph="&#xE70D;" FontSize="9" />
                             <Button.Flyout>
@@ -310,21 +351,139 @@
                                     <Flyout.SystemBackdrop>
                                         <DesktopAcrylicBackdrop />
                                     </Flyout.SystemBackdrop>
-                                    <StackPanel Width="210" Spacing="10">
-                                        <TextBlock Text="Pen ink" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF0067C0" Click="OnInkSwatchClick" Tag="#FF0067C0" AutomationProperties.Name="Blue ink" />
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF1B1B1B" Click="OnInkSwatchClick" Tag="#FF1B1B1B" AutomationProperties.Name="Black ink" />
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FFD13438" Click="OnInkSwatchClick" Tag="#FFD13438" AutomationProperties.Name="Red ink" />
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF107C10" Click="OnInkSwatchClick" Tag="#FF107C10" AutomationProperties.Name="Green ink" />
-                                            <Button Width="28" Height="28" Padding="0" CornerRadius="14" Background="#FF881798" Click="OnInkSwatchClick" Tag="#FF881798" AutomationProperties.Name="Purple ink" />
+                                    <StackPanel Width="256" Spacing="10">
+                                        <TextBlock Text="Pen presets" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,5" Click="OnPenPresetClick" Tag="0">
+                                                <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                    <Ellipse Width="7" Height="7" Fill="#FF0067C0" />
+                                                    <TextBlock Text="Fine" FontSize="11" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,5" Click="OnPenPresetClick" Tag="1">
+                                                <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                    <Ellipse Width="10" Height="10" Fill="#FF1B1B1B" />
+                                                    <TextBlock Text="Medium" FontSize="11" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="2" HorizontalAlignment="Stretch" Padding="6,5" Click="OnPenPresetClick" Tag="2">
+                                                <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                    <Ellipse Width="12" Height="12" Fill="#FFD13438" />
+                                                    <TextBlock Text="Bold" FontSize="11" />
+                                                </StackPanel>
+                                            </Button>
+                                        </Grid>
+                                        <TextBlock Text="Ink color" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" />
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FF0067C0" Click="OnInkSwatchClick" Tag="#FF0067C0" AutomationProperties.Name="Blue ink" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FF1B1B1B" Click="OnInkSwatchClick" Tag="#FF1B1B1B" AutomationProperties.Name="Black ink" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FFD13438" Click="OnInkSwatchClick" Tag="#FFD13438" AutomationProperties.Name="Red ink" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FF107C10" Click="OnInkSwatchClick" Tag="#FF107C10" AutomationProperties.Name="Green ink" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FF9C27B0" Click="OnInkSwatchClick" Tag="#FF9C27B0" AutomationProperties.Name="Purple ink" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FFFF9800" Click="OnInkSwatchClick" Tag="#FFFF9800" AutomationProperties.Name="Orange ink" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FF009688" Click="OnInkSwatchClick" Tag="#FF009688" AutomationProperties.Name="Teal ink" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FFFFFFFF" BorderBrush="#80808080" BorderThickness="1" Click="OnInkSwatchClick" Tag="#FFFFFFFF" AutomationProperties.Name="White ink" />
                                         </StackPanel>
                                         <Slider
                                             Header="Stroke thickness"
                                             Minimum="1"
-                                            Maximum="20"
+                                            Maximum="24"
                                             StepFrequency="1"
                                             Value="{x:Bind ViewModel.InkStrokeWidth, Mode=TwoWay}" />
+                                        <Slider
+                                            Header="Opacity"
+                                            Minimum="0.3"
+                                            Maximum="1.0"
+                                            StepFrequency="0.05"
+                                            Value="{x:Bind ViewModel.InkOpacity, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <!-- Shapes Tool (Square, Circle, Arrow) -->
+                        <ToggleButton
+                            x:Name="ShapesToolButton"
+                            Style="{StaticResource ToolbarToggleButtonStyle}"
+                            IsChecked="{x:Bind ViewModel.IsShapeToolActive, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            Click="OnShapesToolClick"
+                            ToolTipService.ToolTip="Shapes (Square, Circle, Arrow — hold Shift to snap)"
+                            AutomationProperties.Name="Shapes tool">
+                            <FontIcon x:Name="ShapesToolIcon" Glyph="&#xF158;" FontSize="15" />
+                        </ToggleButton>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Padding="3,6"
+                            MinWidth="18"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            ToolTipService.ToolTip="Choose Square, Circle, or Arrow &amp; style"
+                            AutomationProperties.Name="Shape options">
+                            <FontIcon Glyph="&#xE70D;" FontSize="9" />
+                            <Button.Flyout>
+                                <Flyout x:Name="ShapesOptionsFlyout" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource AcrylicFlyoutPresenterStyle}">
+                                    <Flyout.SystemBackdrop>
+                                        <DesktopAcrylicBackdrop />
+                                    </Flyout.SystemBackdrop>
+                                    <StackPanel Width="256" Spacing="10">
+                                        <TextBlock Text="Shapes" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" Click="OnShapeKindClick" Tag="Rectangle">
+                                                <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE739;" FontSize="14" />
+                                                    <TextBlock Text="Square" FontSize="11" HorizontalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" Click="OnShapeKindClick" Tag="Ellipse">
+                                                <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                                    <FontIcon Glyph="&#xEA3A;" FontSize="14" />
+                                                    <TextBlock Text="Circle" FontSize="11" HorizontalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="2" HorizontalAlignment="Stretch" Padding="6,6" Click="OnShapeKindClick" Tag="Arrow">
+                                                <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE72A;" FontSize="14" />
+                                                    <TextBlock Text="Arrow" FontSize="11" HorizontalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                        </Grid>
+                                        <TextBlock Text="Shape color" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" />
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FFD13438" Click="OnShapeSwatchClick" Tag="#FFD13438" AutomationProperties.Name="Red shape" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FF0067C0" Click="OnShapeSwatchClick" Tag="#FF0067C0" AutomationProperties.Name="Blue shape" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FF1B1B1B" Click="OnShapeSwatchClick" Tag="#FF1B1B1B" AutomationProperties.Name="Black shape" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FF107C10" Click="OnShapeSwatchClick" Tag="#FF107C10" AutomationProperties.Name="Green shape" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FFFF9800" Click="OnShapeSwatchClick" Tag="#FFFF9800" AutomationProperties.Name="Orange shape" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FF9C27B0" Click="OnShapeSwatchClick" Tag="#FF9C27B0" AutomationProperties.Name="Purple shape" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FFFFEB3B" Click="OnShapeSwatchClick" Tag="#FFFFEB3B" AutomationProperties.Name="Yellow shape" />
+                                            <Button Width="25" Height="25" Padding="0" CornerRadius="13" Background="#FFFFFFFF" BorderBrush="#80808080" BorderThickness="1" Click="OnShapeSwatchClick" Tag="#FFFFFFFF" AutomationProperties.Name="White shape" />
+                                        </StackPanel>
+                                        <CheckBox
+                                            Content="Soft interior fill (Square / Circle)"
+                                            IsChecked="{x:Bind ViewModel.ShapeUseFill, Mode=TwoWay}" />
+                                        <Slider
+                                            Header="Line thickness"
+                                            Minimum="1"
+                                            Maximum="16"
+                                            StepFrequency="0.5"
+                                            Value="{x:Bind ViewModel.ShapeStrokeWidth, Mode=TwoWay}" />
+                                        <Slider
+                                            Header="Opacity"
+                                            Minimum="0.2"
+                                            Maximum="1.0"
+                                            StepFrequency="0.05"
+                                            Value="{x:Bind ViewModel.ShapeOpacity, Mode=TwoWay}" />
                                     </StackPanel>
                                 </Flyout>
                             </Button.Flyout>
@@ -336,7 +495,7 @@
                             IsChecked="{x:Bind IsToolActive(ViewModel.ActiveTool, 'Erase'), Mode=OneWay}"
                             IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
                             Click="OnEraseToolClick"
-                            ToolTipService.ToolTip="Erase ink and highlights"
+                            ToolTipService.ToolTip="Erase ink, highlights, and shapes"
                             AutomationProperties.Name="Eraser tool">
                             <FontIcon Glyph="&#xE75C;" FontSize="15" />
                         </ToggleButton>
@@ -390,6 +549,15 @@
                             AutomationProperties.Name="Add comment note tool">
                             <FontIcon Glyph="&#xE90A;" FontSize="15" />
                         </ToggleButton>
+
+                        <Button
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Command="{x:Bind ViewModel.PasteImageCommand, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                            ToolTipService.ToolTip="Paste image from clipboard (Ctrl+V)"
+                            AutomationProperties.Name="Paste image from clipboard">
+                            <FontIcon Glyph="&#xEB9F;" FontSize="15" />
+                        </Button>
 
                         <Button
                             Style="{StaticResource ToolbarIconButtonStyle}"
@@ -480,6 +648,7 @@
                                 </MenuFlyout.SystemBackdrop>
                                 <ToggleMenuFlyoutItem x:Name="PinToolbarMenuItem" Text="Pin toolbar" IsChecked="True" Click="OnTogglePinToolbarClick" />
                                 <MenuFlyoutItem x:Name="FullscreenMenuItem" Text="Full screen (Ctrl+F11 / F11)" Click="OnToggleFullscreenClick" />
+                                <MenuFlyoutItem Text="Customize context menu..." Click="OnCustomizeContextMenuClick" />
                                 <MenuFlyoutSeparator />
                                 <MenuFlyoutSubItem Text="App theme">
                                     <MenuFlyoutItem Text="Use system setting" Click="OnAppThemeClick" Tag="System" />
@@ -773,13 +942,13 @@
                         VerticalAlignment="Top"
                         Margin="0,12,0,0" />
 
-                    <!-- Active Annotation Tool Hint Pill -->
+                    <!-- Active Annotation Tool Hint Pill (sits neatly above FloatingAnnotationBar) -->
                     <Border
                         x:Name="ActiveToolHintBanner"
                         Visibility="Collapsed"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Bottom"
-                        Margin="0,0,0,16"
+                        Margin="0,0,0,76"
                         Padding="12,6"
                         CornerRadius="16"
                         BorderThickness="1"
@@ -800,6 +969,181 @@
                                 CornerRadius="10"
                                 FontSize="11"
                                 Click="OnExitToolModeClick" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Bottom-Center Floating Quick Annotation Menu Bar -->
+                    <Border
+                        x:Name="FloatingAnnotationBar"
+                        Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Bottom"
+                        Margin="0,0,0,22"
+                        Padding="6,4"
+                        CornerRadius="22"
+                        BorderThickness="1"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="FloatingBarTransform" />
+                        </Border.RenderTransform>
+                        <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                            <!-- Drag handle to reposition floating bar anywhere (double-click to reset) -->
+                            <Border
+                                x:Name="FloatingBarDragHandle"
+                                Width="18"
+                                Height="32"
+                                Background="Transparent"
+                                CornerRadius="10"
+                                PointerPressed="OnFloatingBarDragPressed"
+                                PointerMoved="OnFloatingBarDragMoved"
+                                PointerReleased="OnFloatingBarDragReleased"
+                                DoubleTapped="OnFloatingBarDragDoubleTapped"
+                                ToolTipService.ToolTip="Drag to move floating toolbar (double-click to re-center)">
+                                <FontIcon Glyph="&#xE76F;" FontSize="11" Opacity="0.55" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+
+                            <!-- Select / Move cursor -->
+                            <ToggleButton
+                                x:Name="FloatCursorBtn"
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                CornerRadius="15"
+                                MinWidth="32"
+                                MinHeight="32"
+                                Padding="6,4"
+                                Click="OnFloatCursorClick"
+                                ToolTipService.ToolTip="Select text &amp; move shapes/images (Esc)"
+                                AutomationProperties.Name="Select and move">
+                                <FontIcon Glyph="&#xE8B0;" FontSize="14" />
+                            </ToggleButton>
+
+                            <Border Width="1" Height="18" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                            <!-- Highlighter 1 -->
+                            <ToggleButton
+                                x:Name="FloatHighlighter1Btn"
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                CornerRadius="15"
+                                MinWidth="36"
+                                MinHeight="32"
+                                Padding="6,4"
+                                IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                                Click="OnFloatHighlighter1Click"
+                                ToolTipService.ToolTip="Highlighter 1 (Yellow)"
+                                AutomationProperties.Name="Highlighter 1">
+                                <Grid>
+                                    <FontIcon Glyph="&#xE7E6;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" />
+                                    <Border x:Name="FloatHighlighter1Dot" Width="16" Height="3.5" CornerRadius="2" Background="#FFFFEB3B" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
+                                </Grid>
+                            </ToggleButton>
+
+                            <!-- Highlighter 2 -->
+                            <ToggleButton
+                                x:Name="FloatHighlighter2Btn"
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                CornerRadius="15"
+                                MinWidth="36"
+                                MinHeight="32"
+                                Padding="6,4"
+                                IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                                Click="OnFloatHighlighter2Click"
+                                ToolTipService.ToolTip="Highlighter 2 (Green)"
+                                AutomationProperties.Name="Highlighter 2">
+                                <Grid>
+                                    <FontIcon Glyph="&#xE7E6;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" />
+                                    <Border x:Name="FloatHighlighter2Dot" Width="16" Height="3.5" CornerRadius="2" Background="#FF76FF7A" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
+                                </Grid>
+                            </ToggleButton>
+
+                            <Border Width="1" Height="18" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                            <!-- Pen 1 -->
+                            <ToggleButton
+                                x:Name="FloatPen1Btn"
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                CornerRadius="15"
+                                MinWidth="36"
+                                MinHeight="32"
+                                Padding="6,4"
+                                IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                                Click="OnFloatPen1Click"
+                                ToolTipService.ToolTip="Pen 1 (Fine Blue)"
+                                AutomationProperties.Name="Pen 1">
+                                <Grid>
+                                    <FontIcon Glyph="&#xE76D;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" />
+                                    <Border x:Name="FloatPen1Dot" Width="16" Height="3.5" CornerRadius="2" Background="#FF0067C0" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
+                                </Grid>
+                            </ToggleButton>
+
+                            <!-- Pen 2 -->
+                            <ToggleButton
+                                x:Name="FloatPen2Btn"
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                CornerRadius="15"
+                                MinWidth="36"
+                                MinHeight="32"
+                                Padding="6,4"
+                                IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                                Click="OnFloatPen2Click"
+                                ToolTipService.ToolTip="Pen 2 (Medium Black)"
+                                AutomationProperties.Name="Pen 2">
+                                <Grid>
+                                    <FontIcon Glyph="&#xE76D;" FontSize="14" Margin="0,0,0,4" HorizontalAlignment="Center" />
+                                    <Border x:Name="FloatPen2Dot" Width="16" Height="3.5" CornerRadius="2" Background="#FF1B1B1B" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
+                                </Grid>
+                            </ToggleButton>
+
+                            <Border Width="1" Height="18" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                            <!-- Eraser -->
+                            <ToggleButton
+                                x:Name="FloatEraserBtn"
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                CornerRadius="15"
+                                MinWidth="34"
+                                MinHeight="32"
+                                Padding="6,4"
+                                IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                                Click="OnFloatEraserClick"
+                                ToolTipService.ToolTip="Eraser (deletes new &amp; saved annotations)"
+                                AutomationProperties.Name="Eraser">
+                                <FontIcon Glyph="&#xE75C;" FontSize="14" />
+                            </ToggleButton>
+
+                            <Border Width="1" Height="18" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                            <!-- Rectangle -->
+                            <ToggleButton
+                                x:Name="FloatRectBtn"
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                CornerRadius="15"
+                                MinWidth="34"
+                                MinHeight="32"
+                                Padding="6,4"
+                                IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                                Click="OnFloatRectangleClick"
+                                ToolTipService.ToolTip="Rectangle / Square shape"
+                                AutomationProperties.Name="Rectangle shape">
+                                <FontIcon Glyph="&#xE739;" FontSize="14" />
+                            </ToggleButton>
+
+                            <!-- Arrow -->
+                            <ToggleButton
+                                x:Name="FloatArrowBtn"
+                                Style="{StaticResource ToolbarToggleButtonStyle}"
+                                CornerRadius="15"
+                                MinWidth="34"
+                                MinHeight="32"
+                                Padding="6,4"
+                                IsEnabled="{x:Bind ViewModel.CanAnnotate, Mode=OneWay}"
+                                Click="OnFloatArrowClick"
+                                ToolTipService.ToolTip="Arrow shape"
+                                AutomationProperties.Name="Arrow shape">
+                                <FontIcon Glyph="&#xE72A;" FontSize="14" />
+                            </ToggleButton>
                         </StackPanel>
                     </Border>
 
@@ -831,6 +1175,85 @@
                                 CornerRadius="11"
                                 FontSize="11"
                                 Click="OnToggleFullscreenClick" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Bottom-Right Floating Acrylic Zoom Bar -->
+                    <Border
+                        x:Name="FloatingZoomBar"
+                        Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Bottom"
+                        Margin="0,0,22,22"
+                        Padding="6,4"
+                        CornerRadius="20"
+                        BorderThickness="1"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                        <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                            <Button
+                                Style="{StaticResource ToolbarIconButtonStyle}"
+                                CornerRadius="14"
+                                MinWidth="30"
+                                MinHeight="30"
+                                Padding="6,4"
+                                Command="{x:Bind ViewModel.ZoomOutCommand, Mode=OneWay}"
+                                ToolTipService.ToolTip="Zoom out (Ctrl+-)"
+                                AutomationProperties.Name="Zoom out">
+                                <FontIcon Glyph="&#xE738;" FontSize="12" />
+                            </Button>
+                            <Button
+                                Style="{StaticResource ToolbarIconButtonStyle}"
+                                CornerRadius="12"
+                                MinWidth="50"
+                                MinHeight="30"
+                                Padding="6,4"
+                                Command="{x:Bind ViewModel.ResetZoomCommand, Mode=OneWay}"
+                                ToolTipService.ToolTip="Reset zoom to 100% (Ctrl+0)"
+                                AutomationProperties.Name="Current zoom level">
+                                <TextBlock
+                                    Text="{x:Bind ViewModel.ZoomPercentText, Mode=OneWay}"
+                                    Style="{StaticResource CaptionTextBlockStyle}"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center" />
+                            </Button>
+                            <Button
+                                Style="{StaticResource ToolbarIconButtonStyle}"
+                                CornerRadius="14"
+                                MinWidth="30"
+                                MinHeight="30"
+                                Padding="6,4"
+                                Command="{x:Bind ViewModel.ZoomInCommand, Mode=OneWay}"
+                                ToolTipService.ToolTip="Zoom in (Ctrl++)"
+                                AutomationProperties.Name="Zoom in">
+                                <FontIcon Glyph="&#xE710;" FontSize="12" />
+                            </Button>
+                            <Border Width="1" Height="16" Margin="4,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                            <Button
+                                Style="{StaticResource ToolbarIconButtonStyle}"
+                                CornerRadius="14"
+                                MinWidth="30"
+                                MinHeight="30"
+                                Padding="6,4"
+                                Command="{x:Bind ViewModel.FitToWidthCommand, Mode=OneWay}"
+                                ToolTipService.ToolTip="Fit to width"
+                                AutomationProperties.Name="Fit to width">
+                                <FontIcon Glyph="&#xE9A6;" FontSize="13" />
+                            </Button>
+                            <Button
+                                Style="{StaticResource ToolbarIconButtonStyle}"
+                                CornerRadius="14"
+                                MinWidth="30"
+                                MinHeight="30"
+                                Padding="6,4"
+                                Command="{x:Bind ViewModel.FitToPageCommand, Mode=OneWay}"
+                                ToolTipService.ToolTip="Fit to page"
+                                AutomationProperties.Name="Fit to page">
+                                <FontIcon Glyph="&#xE9A5;" FontSize="13" />
+                            </Button>
                         </StackPanel>
                     </Border>
 

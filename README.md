@@ -27,10 +27,17 @@ Silent install / uninstall options:
 
 ## Features
 
-- **Windows 11 Fluent UI:** `MicaBackdrop` window chrome, multi-tab `TabView` (`Ctrl+T` / `Ctrl+W`, horizontal tab reordering, right-click move to new window), `DesktopAcrylicBackdrop` transient flyouts and floating fullscreen bar, Light/Dark/System themes, and **Dark Mode Page Inversion**.
+- **Windows 11 Fluent UI:** `MicaBackdrop` window chrome, multi-tab `TabView` (`Ctrl+T` / `Ctrl+W`, horizontal tab reordering, right-click move to new window), `DesktopAcrylicBackdrop` transient flyouts, **bottom-right floating zoom bar**, **draggable floating quick-annotation bar**, Light/Dark/System themes, and **Dark Mode Page Inversion**.
 - **Fluid Document Viewing:** Asynchronous high-DPI PDFium rendering with LRU page caching, Single Page, Two-Page, and Two-Page with Separate Cover layouts, Fit to Width / Fit to Page / Custom Zoom (`Ctrl + Wheel` & pinch-to-zoom), 90° rotation (optional persistence on save), and distraction-free **Full Screen** (`Ctrl+F11` / `F11` / `Esc`).
 - **Navigation & Search:** Collapsible Table of Contents (bookmarks), lazy-loaded page thumbnails, direct page jump, floating `Ctrl+F` full-text search with match highlighting, and `F7` Caret Browsing.
-- **Annotations & Editing:** Text & area **Highlight** (5-color palette + opacity slider), **Freehand Ink** (mouse, touch & Windows Ink stylus pressure/eraser tip), **Eraser**, movable/resizable **Add Text** boxes, **Sticky Note** comments, and full **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`) saved directly back to standard PDFs (`Ctrl+S` / `Ctrl+Shift+S`).
+- **Rich Annotations, Shapes & Images:**
+  - **Floating Quick-Tool Bar:** Draggable bottom-center Acrylic pill with **2 Highlighters**, **2 Pens**, **Eraser**, **Rectangle**, and **Arrow** shapes.
+  - **Multiple Pen & Highlighter Presets:** 3 customizable pen presets, 3 highlighter presets (text-snap & freehand marker), and expanded 8–10 color palettes.
+  - **Movable & Resizable Shapes:** Draw **Rectangles/Squares**, **Circles/Ovals**, and **Arrows** (hold `Shift` to constrain/snap 45°), then drag to move, resize, or adjust arrow endpoints — even after saving.
+  - **Clipboard Image Copy & Paste:** Paste screenshots or images directly onto any page via **`Ctrl+V`**, toolbar button, or right-click menu; move, resize (aspect-ratio preserved), delete, and save cleanly into standard PDFs.
+  - **Clean Write-on-PDF Tool:** Borderless typography with auto-growing text height and a sleek floating mini formatting pill (`A-` / `A+`, 4 quick colors, move grip, delete).
+  - **Editable & Deletable Saved Annotations:** Erase or edit previously saved highlights, ink, shapes, text boxes, and images live and permanently save removals (`Ctrl+S` / `Ctrl+Shift+S`), with full **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`).
+  - **Customizable Right-Click Context Menu:** Show/hide, rename, reorder, and add custom quick-text stamps via **Customize context menu...**.
 - **Forms, Security & Printing:** Interactive **AcroForm** filling (text boxes, password fields, checkboxes, radio buttons, dropdowns, list boxes), encrypted PDF password prompts & permission enforcement, cryptographic **CMS / PKCS#7 Digital Signature** verification, and native Windows 11 printing (`Ctrl+P`).
 - **Read Aloud (TTS) & Accessibility:** Integrated `Windows.Media.SpeechSynthesis` playback bar with natural/system voices, `0.5x–2.5x` speed control, synchronized word & sentence highlighting, and UI Automation screen-reader support.
 

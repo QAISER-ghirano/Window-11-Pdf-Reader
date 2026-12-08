@@ -388,4 +388,270 @@ public sealed class PdfEngineIntegrationTests : IDisposable
         Assert.True(hasYellowHighlightPixels, "Expected visible yellow pixels inside Highlight bounds after save and reload.");
         Assert.True(hasRedFreeTextPixels, "Expected visible red pixels inside FreeText bounds after save and reload.");
     }
+
+    [Fact]
+    public async Task Shapes_SquareCircleAndArrow_RenderVisiblePixelsAndRoundTripAfterSave()
+    {
+        string pdfPath = TestPdfBuilder.CreateSampleMultiPagePdf(Path.Combine(_tempDir, "shapes.pdf"));
+        string savedPath = Path.Combine(_tempDir, "shapes_saved.pdf");
+        byte[] bytes = await File.ReadAllBytesAsync(pdfPath);
+
+        var sqStart = new PdfPoint(60, 320);
+        var sqEnd = new PdfPoint(170, 240);
+        var cirStart = new PdfPoint(200, 320);
+        var cirEnd = new PdfPoint(310, 240);
+        var arrStart = new PdfPoint(340, 250);
+        var arrEnd = new PdfPoint(480, 310);
+
+        using (PdfDocumentSession session = await PdfDocumentSession.OpenAsync(bytes, pdfPath))
+        {
+            var pageAnnots = new Dictionary<int, List<PdfAnnotationModel>>
+            {
+                [0] = new List<PdfAnnotationModel>
+                {
+                    new ShapeAnnotationModel
+                    {
+                        PageIndex = 0,
+                        Kind = PdfShapeKind.Rectangle,
+                        StartPoint = sqStart,
+                        EndPoint = sqEnd,
+                        StrokeColor = PdfAnnotationColor.InkBlue,
+                        FillColor = new PdfAnnotationColor(70, 0, 103, 192),
+                        StrokeWidth = 3.0,
+                        Opacity = 1.0
+                    },
+                    new ShapeAnnotationModel
+                    {
+                        PageIndex = 0,
+                        Kind = PdfShapeKind.Ellipse,
+                        StartPoint = cirStart,
+                        EndPoint = cirEnd,
+                        StrokeColor = PdfAnnotationColor.InkGreen,
+                        StrokeWidth = 3.0,
+                        Opacity = 1.0
+                    },
+                    new ShapeAnnotationModel
+                    {
+                        PageIndex = 0,
+                        Kind = PdfShapeKind.Arrow,
+                        StartPoint = arrStart,
+                        EndPoint = arrEnd,
+                        StrokeColor = PdfAnnotationColor.InkRed,
+                        StrokeWidth = 3.5,
+                        Opacity = 1.0
+                    }
+                }
+            };
+
+            await PdfAnnotationSerializer.SaveDocumentAsync(
+                session,
+                savedPath,
+                pageAnnots,
+                new Dictionary<int, List<PdfFormFieldModel>>(),
+                userRotationDeltaDegrees: 0);
+        }
+
+        byte[] reloadedBytes = await File.ReadAllBytesAsync(savedPath);
+        using PdfDocumentSession reloaded = await PdfDocumentSession.OpenAsync(reloadedBytes, savedPath);
+
+        List<PdfAnnotationModel> loaded = await reloaded.GetAnnotationsAsync(0);
+        Assert.Contains(loaded, a => a is ShapeAnnotationModel s && s.Kind == PdfShapeKind.Rectangle);
+        Assert.Contains(loaded, a => a is ShapeAnnotationModel s && s.Kind == PdfShapeKind.Ellipse);
+        Assert.Contains(loaded, a => a is ShapeAnnotationModel s && s.Kind == PdfShapeKind.Arrow);
+
+        const double scale = 1.5;
+        RenderedPageBuffer rendered = await reloaded.RenderPageAsync(0, scale, 0, darkModeInversion: false, includeAnnotations: true);
+        PdfPageInfo pageInfo = reloaded.Pages[0];
+
+        bool HasColorInRect(PdfRect pdfRect, Func<byte, byte, byte, bool> pred)
+        {
+            PdfRect px = pageInfo.PdfRectToDipRect(pdfRect, 0, scale);
+            int minX = Math.Clamp((int)Math.Floor(px.MinX) - 2, 0, rendered.PixelWidth - 1);
+            int maxX = Math.Clamp((int)Math.Ceiling(px.MaxX) + 2, 0, rendered.PixelWidth - 1);
+            int minY = Math.Clamp((int)Math.Floor(px.MinY) - 2, 0, rendered.PixelHeight - 1);
+            int maxY = Math.Clamp((int)Math.Ceiling(px.MaxY) + 2, 0, rendered.PixelHeight - 1);
+
+            for (int y = minY; y <= maxY; y++)
+            {
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = (y * rendered.PixelWidth + x) * 4;
+                    if (pred(rendered.BgraPixels[idx + 2], rendered.BgraPixels[idx + 1], rendered.BgraPixels[idx]))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        Assert.True(HasColorInRect(new PdfRect(60, 320, 170, 240), (r, g, b) => b > 140 && r < 150), "Expected visible blue Square pixels.");
+        Assert.True(HasColorInRect(new PdfRect(200, 320, 310, 240), (r, g, b) => g > 90 && r < 120), "Expected visible green Circle pixels.");
+        Assert.True(HasColorInRect(new PdfRect(335, 320, 485, 245), (r, g, b) => r > 150 && g < 120 && b < 120), "Expected visible red Arrow pixels.");
+
+        // Verify short/zero-length arrow drags never throw Math.Clamp ArgumentException
+        _ = ShapeAnnotationModel.BuildArrowHeadPoints(new PdfPoint(10, 10), new PdfPoint(10, 10), 3.0);
+        _ = ShapeAnnotationModel.BuildArrowHeadPoints(new PdfPoint(10, 10), new PdfPoint(12.9, 10), 3.0);
+    }
+
+    [Fact]
+    public async Task ImageAnnotation_SavesRendersVisiblePixelsAndRoundTrips()
+    {
+        string pdfPath = TestPdfBuilder.CreateSampleMultiPagePdf(Path.Combine(_tempDir, "img_annot.pdf"));
+        string savedPath = Path.Combine(_tempDir, "img_annot_saved.pdf");
+        byte[] bytes = await File.ReadAllBytesAsync(pdfPath);
+
+        // Create a 24x24 solid vivid orange BGRA bitmap
+        const int w = 24;
+        const int h = 24;
+        byte[] imgPixels = new byte[w * h * 4];
+        for (int i = 0; i < imgPixels.Length; i += 4)
+        {
+            imgPixels[i] = 20;      // B
+            imgPixels[i + 1] = 140; // G
+            imgPixels[i + 2] = 245; // R
+            imgPixels[i + 3] = 255; // A
+        }
+
+        var imgBounds = new PdfRect(100, 320, 220, 200);
+
+        using (PdfDocumentSession session = await PdfDocumentSession.OpenAsync(bytes, pdfPath))
+        {
+            var pageAnnots = new Dictionary<int, List<PdfAnnotationModel>>
+            {
+                [0] = new List<PdfAnnotationModel>
+                {
+                    new ImageAnnotationModel
+                    {
+                        PageIndex = 0,
+                        Bounds = imgBounds,
+                        BgraPixels = imgPixels,
+                        PixelWidth = w,
+                        PixelHeight = h,
+                        Opacity = 1.0
+                    }
+                }
+            };
+
+            await PdfAnnotationSerializer.SaveDocumentAsync(
+                session,
+                savedPath,
+                pageAnnots,
+                new Dictionary<int, List<PdfFormFieldModel>>(),
+                userRotationDeltaDegrees: 0);
+        }
+
+        byte[] reloadedBytes = await File.ReadAllBytesAsync(savedPath);
+        using PdfDocumentSession reloaded = await PdfDocumentSession.OpenAsync(reloadedBytes, savedPath);
+
+        List<PdfAnnotationModel> loaded = await reloaded.GetAnnotationsAsync(0);
+        ImageAnnotationModel? loadedImg = loaded.OfType<ImageAnnotationModel>().FirstOrDefault();
+        Assert.NotNull(loadedImg);
+        Assert.True(loadedImg!.PixelWidth > 0 && loadedImg.PixelHeight > 0);
+        Assert.Equal(loadedImg.PixelWidth * loadedImg.PixelHeight * 4, loadedImg.BgraPixels.Length);
+
+        const double scale = 1.5;
+        RenderedPageBuffer rendered = await reloaded.RenderPageAsync(0, scale, 0, darkModeInversion: false, includeAnnotations: true);
+        PdfPageInfo pageInfo = reloaded.Pages[0];
+        PdfRect px = pageInfo.PdfRectToDipRect(imgBounds, 0, scale);
+        int cx = Math.Clamp((int)((px.MinX + px.MaxX) / 2.0), 0, rendered.PixelWidth - 1);
+        int cy = Math.Clamp((int)((px.MinY + px.MaxY) / 2.0), 0, rendered.PixelHeight - 1);
+        int idx = (cy * rendered.PixelWidth + cx) * 4;
+        byte b = rendered.BgraPixels[idx];
+        byte g = rendered.BgraPixels[idx + 1];
+        byte r = rendered.BgraPixels[idx + 2];
+
+        Assert.True(r > 200 && g > 100 && b < 80, $"Expected orange image pixel at center, got RGB({r},{g},{b}).");
+    }
+
+    [Fact]
+    public async Task DeletedSavedAnnotations_RemovedFromPdfAndNoLongerRenderAfterSave()
+    {
+        string pdfPath = TestPdfBuilder.CreateSampleMultiPagePdf(Path.Combine(_tempDir, "del_saved.pdf"));
+        string savedPath = Path.Combine(_tempDir, "del_saved_v1.pdf");
+        string afterDeletePath = Path.Combine(_tempDir, "del_saved_v2.pdf");
+        byte[] bytes = await File.ReadAllBytesAsync(pdfPath);
+
+        var rectBounds = new PdfRect(100, 320, 240, 220);
+
+        // Step 1: Save a red filled rectangle annotation onto a white area
+        using (PdfDocumentSession session = await PdfDocumentSession.OpenAsync(bytes, pdfPath))
+        {
+            var pageAnnots = new Dictionary<int, List<PdfAnnotationModel>>
+            {
+                [0] = new List<PdfAnnotationModel>
+                {
+                    new ShapeAnnotationModel
+                    {
+                        PageIndex = 0,
+                        Kind = PdfShapeKind.Rectangle,
+                        StartPoint = new PdfPoint(rectBounds.MinX, rectBounds.MaxY),
+                        EndPoint = new PdfPoint(rectBounds.MaxX, rectBounds.MinY),
+                        StrokeColor = PdfAnnotationColor.InkRed,
+                        FillColor = new PdfAnnotationColor(200, 220, 40, 40),
+                        StrokeWidth = 4.0,
+                        Opacity = 1.0
+                    }
+                }
+            };
+
+            await PdfAnnotationSerializer.SaveDocumentAsync(
+                session,
+                savedPath,
+                pageAnnots,
+                new Dictionary<int, List<PdfFormFieldModel>>(),
+                userRotationDeltaDegrees: 0);
+        }
+
+        // Step 2: Re-open saved PDF, verify visible pixels, then hide live (pre-save) and delete + re-save
+        byte[] v1Bytes = await File.ReadAllBytesAsync(savedPath);
+        using (PdfDocumentSession reopened = await PdfDocumentSession.OpenAsync(v1Bytes, savedPath))
+        {
+            List<PdfAnnotationModel> loaded = await reopened.GetAnnotationsAsync(0);
+            ShapeAnnotationModel shape = Assert.Single(loaded.OfType<ShapeAnnotationModel>());
+            Assert.True(shape.NativeAnnotIndex >= 0);
+
+            const double scale = 1.5;
+            PdfPageInfo pageInfo = reopened.Pages[0];
+            PdfRect px = pageInfo.PdfRectToDipRect(rectBounds, 0, scale);
+            int cx = Math.Clamp((int)((px.MinX + px.MaxX) / 2.0), 0, 4000);
+            int cy = Math.Clamp((int)((px.MinY + px.MaxY) / 2.0), 0, 4000);
+
+            // Visible before hiding
+            RenderedPageBuffer beforeHide = await reopened.RenderPageAsync(0, scale, 0, false, includeAnnotations: true);
+            int idx1 = (cy * beforeHide.PixelWidth + cx) * 4;
+            Assert.True(beforeHide.BgraPixels[idx1 + 2] > 180 && beforeHide.BgraPixels[idx1] < 160,
+                "Expected saved rectangle to be visible before hiding.");
+
+            // Live hide via SetHiddenNativeAnnotations (simulates erasing a saved annotation before Ctrl+S)
+            reopened.SetHiddenNativeAnnotations(0, new[] { shape.NativeAnnotIndex });
+            RenderedPageBuffer whileHidden = await reopened.RenderPageAsync(0, scale, 0, false, includeAnnotations: true);
+            int idx2 = (cy * whileHidden.PixelWidth + cx) * 4;
+            Assert.True(whileHidden.BgraPixels[idx2] > 250 && whileHidden.BgraPixels[idx2 + 1] > 250 && whileHidden.BgraPixels[idx2 + 2] > 250,
+                $"Expected white pixels while saved annotation is hidden live, got RGB({whileHidden.BgraPixels[idx2 + 2]},{whileHidden.BgraPixels[idx2 + 1]},{whileHidden.BgraPixels[idx2]}).");
+
+            // Mark deleted and save to disk
+            shape.IsDeleted = true;
+            await PdfAnnotationSerializer.SaveDocumentAsync(
+                reopened,
+                afterDeletePath,
+                new Dictionary<int, List<PdfAnnotationModel>> { [0] = loaded },
+                new Dictionary<int, List<PdfFormFieldModel>>(),
+                userRotationDeltaDegrees: 0);
+        }
+
+        // Step 3: Re-open v2 PDF and verify annotation is permanently gone
+        byte[] v2Bytes = await File.ReadAllBytesAsync(afterDeletePath);
+        using PdfDocumentSession afterDelete = await PdfDocumentSession.OpenAsync(v2Bytes, afterDeletePath);
+        List<PdfAnnotationModel> remaining = await afterDelete.GetAnnotationsAsync(0);
+        Assert.Empty(remaining.OfType<ShapeAnnotationModel>());
+
+        RenderedPageBuffer finalRender = await afterDelete.RenderPageAsync(0, 1.5, 0, false, includeAnnotations: true);
+        PdfRect finalPx = afterDelete.Pages[0].PdfRectToDipRect(rectBounds, 0, 1.5);
+        int fx = Math.Clamp((int)((finalPx.MinX + finalPx.MaxX) / 2.0), 0, finalRender.PixelWidth - 1);
+        int fy = Math.Clamp((int)((finalPx.MinY + finalPx.MaxY) / 2.0), 0, finalRender.PixelHeight - 1);
+        int fIdx = (fy * finalRender.PixelWidth + fx) * 4;
+        Assert.True(finalRender.BgraPixels[fIdx] > 250 && finalRender.BgraPixels[fIdx + 1] > 250 && finalRender.BgraPixels[fIdx + 2] > 250,
+            "Expected white pixels permanently after deleting and saving.");
+    }
 }

@@ -132,6 +132,36 @@ public sealed class PageRenderCache : IDisposable
         }
     }
 
+    public void InvalidatePage(int pageIndex)
+    {
+        lock (_gate)
+        {
+            List<PageCacheKey>? toRemove = null;
+            foreach (PageCacheKey key in _entries.Keys)
+            {
+                if (key.PageIndex == pageIndex)
+                {
+                    toRemove ??= new List<PageCacheKey>();
+                    toRemove.Add(key);
+                }
+            }
+
+            if (toRemove is null)
+            {
+                return;
+            }
+
+            foreach (PageCacheKey key in toRemove)
+            {
+                if (_entries.Remove(key, out CacheEntry? removed))
+                {
+                    _lru.Remove(removed.LruNode);
+                    _currentBytes = Math.Max(0, _currentBytes - removed.Buffer.BgraPixels.Length);
+                }
+            }
+        }
+    }
+
     public void InvalidateAll()
     {
         lock (_gate)

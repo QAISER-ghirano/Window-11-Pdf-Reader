@@ -9,7 +9,9 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
+using PdfReader.App.Services;
 using PdfReader.App.ViewModels;
+using PdfReader.App.Views.Dialogs;
 using PdfReader.Core.Models;
 using PdfReader.Core.Pdfium;
 using PdfReader.Core.Services;
@@ -45,10 +47,18 @@ public sealed partial class PdfPageView : UserControl
     private IReadOnlyList<PdfRect> _selectionRects = Array.Empty<PdfRect>();
     private readonly List<InkStrokePoint> _liveInkPoints = new();
     private Polyline? _liveInkPolyline;
+    private bool _isDrawingFreehandHighlight;
+    private bool _isDrawingShape;
+    private PdfPoint _shapeStartPdfPt;
+    private PdfPoint _shapeEndPdfPt;
+    private readonly List<UIElement> _liveShapeElements = new();
     private readonly HashSet<Guid> _erasedDuringDrag = new();
     private Guid? _pendingFocusFreeTextId;
+    private Guid? _selectedShapeId;
     private FreeTextAnnotationModel? _activeFreeTextModel;
-    private readonly Dictionary<Guid, (Grid Container, TextBox Box, Grid Header, Thumb ResizeThumb, FreeTextAnnotationModel Model, bool Inverted)> _freeTextControls = new();
+    private readonly Dictionary<Guid, (Grid Container, TextBox Box, Border FloatingToolbar, Thumb ResizeThumb, FreeTextAnnotationModel Model, bool Inverted)> _freeTextControls = new();
+    private readonly List<FrameworkElement> _nonShapeInteractiveElements = new();
+    private readonly Dictionary<Guid, FrameworkElement> _shapeInteractiveElements = new();
 
     // Blinking Caret Browsing timer
     private readonly DispatcherTimer _caretBlinkTimer;
@@ -64,6 +74,7 @@ public sealed partial class PdfPageView : UserControl
     public bool HasFocusedFreeText => _activeFreeTextModel is not null && !_activeFreeTextModel.IsDeleted;
 
     public event EventHandler<int>? ReadAloudFromPageRequested;
+    public event EventHandler<(int PageIndex, PdfPoint PdfPos)>? PasteImageAtPointRequested;
 
     public PdfPageView()
     {
@@ -125,7 +136,10 @@ public sealed partial class PdfPageView : UserControl
                 _selectedText = string.Empty;
                 _selectionRects = Array.Empty<PdfRect>();
                 _activeFreeTextModel = null;
+                _selectedShapeId = null;
                 _freeTextControls.Clear();
+                _nonShapeInteractiveElements.Clear();
+                _shapeInteractiveElements.Clear();
                 _lastRenderedRevision = -1;
                 PageBitmapImage.Source = null;
             }
@@ -153,19 +167,43 @@ public sealed partial class PdfPageView : UserControl
     public void OnActiveToolChanged()
     {
         PdfAnnotationTool tool = _viewModel?.ActiveTool ?? PdfAnnotationTool.Cursor;
-        InteractiveWidgetsCanvas.IsHitTestVisible = tool == PdfAnnotationTool.Cursor;
-        PointerOverlay.ManipulationMode = tool is PdfAnnotationTool.Highlight or PdfAnnotationTool.Draw or PdfAnnotationTool.Erase
+        bool isShapeMode = tool is PdfAnnotationTool.ShapeRectangle or PdfAnnotationTool.ShapeEllipse or PdfAnnotationTool.ShapeArrow;
+        InteractiveWidgetsCanvas.IsHitTestVisible = tool == PdfAnnotationTool.Cursor || isShapeMode;
+
+        foreach (FrameworkElement el in _nonShapeInteractiveElements)
+        {
+            el.IsHitTestVisible = tool == PdfAnnotationTool.Cursor;
+        }
+        foreach (KeyValuePair<Guid, FrameworkElement> kv in _shapeInteractiveElements)
+        {
+            kv.Value.IsHitTestVisible = tool == PdfAnnotationTool.Cursor ||
+                                        (isShapeMode && _selectedShapeId == kv.Key);
+        }
+
+        PointerOverlay.ManipulationMode = tool is PdfAnnotationTool.Highlight or PdfAnnotationTool.Draw or PdfAnnotationTool.Erase or
+            PdfAnnotationTool.ShapeRectangle or PdfAnnotationTool.ShapeEllipse or PdfAnnotationTool.ShapeArrow
             ? ManipulationModes.None
             : ManipulationModes.System;
 
         ProtectedCursor = tool switch
         {
-            PdfAnnotationTool.Highlight or PdfAnnotationTool.AddText => InputSystemCursor.Create(InputSystemCursorShape.IBeam),
-            PdfAnnotationTool.Draw or PdfAnnotationTool.Erase or PdfAnnotationTool.AddNote => InputSystemCursor.Create(InputSystemCursorShape.Cross),
+            PdfAnnotationTool.Highlight => (_viewModel?.IsFreehandHighlighter == true)
+                ? InputSystemCursor.Create(InputSystemCursorShape.Cross)
+                : InputSystemCursor.Create(InputSystemCursorShape.IBeam),
+            PdfAnnotationTool.AddText => InputSystemCursor.Create(InputSystemCursorShape.IBeam),
+            PdfAnnotationTool.Draw or PdfAnnotationTool.Erase or PdfAnnotationTool.AddNote or
+                PdfAnnotationTool.ShapeRectangle or PdfAnnotationTool.ShapeEllipse or PdfAnnotationTool.ShapeArrow
+                => InputSystemCursor.Create(InputSystemCursorShape.Cross),
             _ => null
         };
 
         RedrawSelectionAndCaret();
+    }
+
+    public async Task ForceReRenderAsync()
+    {
+        _lastRenderedRevision = -1;
+        await RefreshRenderAsync();
     }
 
     private Task<PageTextLayout?> EnsureTextLayoutLoadedAsync()
@@ -239,6 +277,8 @@ public sealed partial class PdfPageView : UserControl
             return;
         }
 
+        _viewModel.HideSavedAnnotationLive(_activeFreeTextModel);
+        entry.Box.Opacity = 1.0;
         _viewModel.UpdateFreeTextStyle(
             _activeFreeTextModel,
             _viewModel.FreeTextFontSize,
@@ -467,6 +507,8 @@ public sealed partial class PdfPageView : UserControl
         AnnotationInkCanvas.Children.Clear();
         InteractiveWidgetsCanvas.Children.Clear();
         _freeTextControls.Clear();
+        _nonShapeInteractiveElements.Clear();
+        _shapeInteractiveElements.Clear();
 
         if (_viewModel is null || GetPageInfo() is not { } pageInfo)
         {
@@ -553,6 +595,14 @@ public sealed partial class PdfPageView : UserControl
                         openInitially: note.IsOpen,
                         onCloseInitial: () => note.IsOpen = false);
                     break;
+
+                case ShapeAnnotationModel shape:
+                    AddShapeInteractiveControl(pageInfo, shape);
+                    break;
+
+                case ImageAnnotationModel image:
+                    AddImageControl(pageInfo, image);
+                    break;
             }
         }
 
@@ -561,6 +611,758 @@ public sealed partial class PdfPageView : UserControl
         {
             AddFormFieldControl(pageInfo, field);
         }
+
+        OnActiveToolChanged();
+    }
+
+    private List<UIElement> RenderShapeToCanvas(Canvas canvas, PdfPageInfo pageInfo, ShapeAnnotationModel shape)
+    {
+        var created = new List<UIElement>();
+        int rot = _viewModel?.UserRotationDeltaDegrees ?? 0;
+        byte strokeAlpha = (byte)Math.Clamp(Math.Round(shape.Opacity * shape.StrokeColor.A), 25, 255);
+        var strokeBrush = new SolidColorBrush(Color.FromArgb(strokeAlpha, shape.StrokeColor.R, shape.StrokeColor.G, shape.StrokeColor.B));
+        Brush? fillBrush = shape.FillColor is { A: > 0 } fill
+            ? new SolidColorBrush(Color.FromArgb(
+                (byte)Math.Clamp(Math.Round(shape.Opacity * fill.A), 18, 230),
+                fill.R,
+                fill.G,
+                fill.B))
+            : null;
+
+        double thickness = Math.Max(1.0, shape.StrokeWidth * _zoomScale);
+
+        if (shape.Kind == PdfShapeKind.Arrow)
+        {
+            PdfPoint dStart = pageInfo.PdfToDip(shape.StartPoint.X, shape.StartPoint.Y, rot, _zoomScale);
+            PdfPoint dEnd = pageInfo.PdfToDip(shape.EndPoint.X, shape.EndPoint.Y, rot, _zoomScale);
+            (PdfPoint wingLPdf, PdfPoint wingRPdf) = ShapeAnnotationModel.BuildArrowHeadPoints(shape.StartPoint, shape.EndPoint, shape.StrokeWidth);
+            PdfPoint dWingL = pageInfo.PdfToDip(wingLPdf.X, wingLPdf.Y, rot, _zoomScale);
+            PdfPoint dWingR = pageInfo.PdfToDip(wingRPdf.X, wingRPdf.Y, rot, _zoomScale);
+
+            var shaft = new Line
+            {
+                X1 = dStart.X,
+                Y1 = dStart.Y,
+                X2 = dEnd.X,
+                Y2 = dEnd.Y,
+                Stroke = strokeBrush,
+                StrokeThickness = thickness,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round
+            };
+            canvas.Children.Add(shaft);
+            created.Add(shaft);
+
+            var head = new Polyline
+            {
+                Stroke = strokeBrush,
+                StrokeThickness = thickness,
+                StrokeLineJoin = PenLineJoin.Round,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round
+            };
+            head.Points.Add(new Windows.Foundation.Point(dWingL.X, dWingL.Y));
+            head.Points.Add(new Windows.Foundation.Point(dEnd.X, dEnd.Y));
+            head.Points.Add(new Windows.Foundation.Point(dWingR.X, dWingR.Y));
+            canvas.Children.Add(head);
+            created.Add(head);
+            return created;
+        }
+
+        PdfRect dip = pageInfo.PdfRectToDipRect(shape.ShapeBounds, rot, _zoomScale);
+        Shape visual = shape.Kind == PdfShapeKind.Ellipse
+            ? new Ellipse
+            {
+                Width = Math.Max(2, dip.Width),
+                Height = Math.Max(2, dip.Height),
+                Stroke = strokeBrush,
+                StrokeThickness = thickness,
+                Fill = fillBrush
+            }
+            : new Rectangle
+            {
+                Width = Math.Max(2, dip.Width),
+                Height = Math.Max(2, dip.Height),
+                Stroke = strokeBrush,
+                StrokeThickness = thickness,
+                Fill = fillBrush
+            };
+        Canvas.SetLeft(visual, dip.MinX);
+        Canvas.SetTop(visual, dip.MinY);
+        canvas.Children.Add(visual);
+        created.Add(visual);
+        return created;
+    }
+
+    private void AddShapeInteractiveControl(PdfPageInfo pageInfo, ShapeAnnotationModel shape)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        int rot = _viewModel.UserRotationDeltaDegrees;
+        byte strokeAlpha = (byte)Math.Clamp(Math.Round(shape.Opacity * shape.StrokeColor.A), 25, 255);
+        var strokeBrush = new SolidColorBrush(Color.FromArgb(strokeAlpha, shape.StrokeColor.R, shape.StrokeColor.G, shape.StrokeColor.B));
+        Brush? fillBrush = shape.FillColor is { A: > 0 } fill
+            ? new SolidColorBrush(Color.FromArgb(
+                (byte)Math.Clamp(Math.Round(shape.Opacity * fill.A), 18, 230),
+                fill.R,
+                fill.G,
+                fill.B))
+            : null;
+        double thickness = Math.Max(1.0, shape.StrokeWidth * _zoomScale);
+        bool showVisual = shape.IsNew || shape.IsModified;
+
+        var accentBrush = new SolidColorBrush(Color.FromArgb(220, 0, 120, 212));
+        var softAccentBrush = new SolidColorBrush(Color.FromArgb(140, 0, 120, 212));
+        var whiteBrush = new SolidColorBrush(Colors.White);
+        var transparentBrush = new SolidColorBrush(Colors.Transparent);
+
+        if (shape.Kind == PdfShapeKind.Arrow)
+        {
+            PdfPoint dStart = pageInfo.PdfToDip(shape.StartPoint.X, shape.StartPoint.Y, rot, _zoomScale);
+            PdfPoint dEnd = pageInfo.PdfToDip(shape.EndPoint.X, shape.EndPoint.Y, rot, _zoomScale);
+
+            const double pad = 22.0;
+            double boxLeft = Math.Min(dStart.X, dEnd.X) - pad;
+            double boxTop = Math.Min(dStart.Y, dEnd.Y) - pad;
+            double boxW = Math.Max(44.0, Math.Abs(dEnd.X - dStart.X) + pad * 2.0);
+            double boxH = Math.Max(44.0, Math.Abs(dEnd.Y - dStart.Y) + pad * 2.0);
+
+            var arrowCanvas = new Canvas
+            {
+                Width = boxW,
+                Height = boxH,
+                Background = null
+            };
+            Canvas.SetLeft(arrowCanvas, boxLeft);
+            Canvas.SetTop(arrowCanvas, boxTop);
+
+            // Visual shaft + arrowhead
+            var shaftLine = new Line
+            {
+                Stroke = strokeBrush,
+                StrokeThickness = thickness,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Opacity = showVisual ? 1.0 : 0.0,
+                IsHitTestVisible = false
+            };
+            var headPoly = new Polyline
+            {
+                Stroke = strokeBrush,
+                StrokeThickness = thickness,
+                StrokeLineJoin = PenLineJoin.Round,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Opacity = showVisual ? 1.0 : 0.0,
+                IsHitTestVisible = false
+            };
+
+            // Wide invisible hit-target along shaft for effortless drag-to-move
+            var hitLine = new Line
+            {
+                Stroke = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)),
+                StrokeThickness = Math.Max(18.0, thickness + 12.0),
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round
+            };
+            ToolTipService.SetToolTip(hitLine, "Drag to move arrow");
+
+            // Circular start & end drag knobs
+            Thumb CreateArrowKnob(string tip)
+            {
+                var knob = new Thumb
+                {
+                    Width = 12,
+                    Height = 12,
+                    Background = whiteBrush,
+                    BorderBrush = accentBrush,
+                    BorderThickness = new Thickness(2),
+                    CornerRadius = new CornerRadius(6),
+                    Opacity = 0.0
+                };
+                ToolTipService.SetToolTip(knob, tip);
+                return knob;
+            }
+
+            Thumb startKnob = CreateArrowKnob("Drag tail to adjust arrow");
+            Thumb endKnob = CreateArrowKnob("Drag arrowhead to adjust arrow");
+
+            var delBtn = new Button
+            {
+                Content = new FontIcon { Glyph = "\uE711", FontSize = 9, Foreground = whiteBrush },
+                Width = 20,
+                Height = 20,
+                MinWidth = 20,
+                MinHeight = 20,
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(Color.FromArgb(220, 196, 43, 28)),
+                BorderBrush = whiteBrush,
+                BorderThickness = new Thickness(1),
+                Opacity = 0.0
+            };
+            ToolTipService.SetToolTip(delBtn, "Delete arrow");
+            delBtn.Click += (_, _) => _viewModel.DeleteAnnotationWithUndo(shape);
+
+            double curStartDipX = dStart.X;
+            double curStartDipY = dStart.Y;
+            double curEndDipX = dEnd.X;
+            double curEndDipY = dEnd.Y;
+
+            void LayoutArrowGeometry()
+            {
+                double bLeft = Canvas.GetLeft(arrowCanvas);
+                double bTop = Canvas.GetTop(arrowCanvas);
+                double lx1 = curStartDipX - bLeft;
+                double ly1 = curStartDipY - bTop;
+                double lx2 = curEndDipX - bLeft;
+                double ly2 = curEndDipY - bTop;
+
+                shaftLine.X1 = hitLine.X1 = lx1;
+                shaftLine.Y1 = hitLine.Y1 = ly1;
+                shaftLine.X2 = hitLine.X2 = lx2;
+                shaftLine.Y2 = hitLine.Y2 = ly2;
+
+                PdfPoint pStart = pageInfo.DipToPdf(curStartDipX, curStartDipY, rot, _zoomScale);
+                PdfPoint pEnd = pageInfo.DipToPdf(curEndDipX, curEndDipY, rot, _zoomScale);
+                (PdfPoint wL, PdfPoint wR) = ShapeAnnotationModel.BuildArrowHeadPoints(pStart, pEnd, shape.StrokeWidth);
+                PdfPoint dwL = pageInfo.PdfToDip(wL.X, wL.Y, rot, _zoomScale);
+                PdfPoint dwR = pageInfo.PdfToDip(wR.X, wR.Y, rot, _zoomScale);
+
+                headPoly.Points.Clear();
+                headPoly.Points.Add(new Windows.Foundation.Point(dwL.X - bLeft, dwL.Y - bTop));
+                headPoly.Points.Add(new Windows.Foundation.Point(lx2, ly2));
+                headPoly.Points.Add(new Windows.Foundation.Point(dwR.X - bLeft, dwR.Y - bTop));
+
+                Canvas.SetLeft(startKnob, lx1 - 6);
+                Canvas.SetTop(startKnob, ly1 - 6);
+                Canvas.SetLeft(endKnob, lx2 - 6);
+                Canvas.SetTop(endKnob, ly2 - 6);
+                Canvas.SetLeft(delBtn, (lx1 + lx2) / 2.0 - 10);
+                Canvas.SetTop(delBtn, Math.Min(ly1, ly2) - 22);
+            }
+
+            LayoutArrowGeometry();
+
+            bool isHovered = false;
+            bool isDragging = false;
+            void UpdateArrowChrome()
+            {
+                bool show = isHovered || isDragging || _selectedShapeId == shape.Id;
+                startKnob.Opacity = show ? 1.0 : 0.0;
+                startKnob.IsHitTestVisible = show;
+                endKnob.Opacity = show ? 1.0 : 0.0;
+                endKnob.IsHitTestVisible = show;
+                delBtn.Opacity = show ? 1.0 : 0.0;
+                delBtn.IsHitTestVisible = show;
+            }
+            UpdateArrowChrome();
+
+            arrowCanvas.PointerEntered += (_, _) => { isHovered = true; UpdateArrowChrome(); };
+            arrowCanvas.PointerExited += (_, _) => { isHovered = false; UpdateArrowChrome(); };
+
+            // Drag shaft to move entire arrow
+            double dragLastX = 0, dragLastY = 0;
+            PdfPoint startBeforeDrag = shape.StartPoint;
+            PdfPoint endBeforeDrag = shape.EndPoint;
+            hitLine.PointerPressed += (_, e) =>
+            {
+                if (!_viewModel.CanAnnotate) return;
+                isDragging = true;
+                _selectedShapeId = shape.Id;
+                startBeforeDrag = shape.StartPoint;
+                endBeforeDrag = shape.EndPoint;
+                _viewModel.HideSavedAnnotationLive(shape);
+                shaftLine.Opacity = 1.0;
+                headPoly.Opacity = 1.0;
+                Windows.Foundation.Point pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
+                dragLastX = pt.X;
+                dragLastY = pt.Y;
+                hitLine.CapturePointer(e.Pointer);
+                UpdateArrowChrome();
+                e.Handled = true;
+            };
+            hitLine.PointerMoved += (_, e) =>
+            {
+                if (!isDragging) return;
+                Windows.Foundation.Point pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
+                double dx = pt.X - dragLastX;
+                double dy = pt.Y - dragLastY;
+                dragLastX = pt.X;
+                dragLastY = pt.Y;
+                curStartDipX = Math.Clamp(curStartDipX + dx, 2, _dipWidth - 2);
+                curStartDipY = Math.Clamp(curStartDipY + dy, 2, _dipHeight - 2);
+                curEndDipX = Math.Clamp(curEndDipX + dx, 2, _dipWidth - 2);
+                curEndDipY = Math.Clamp(curEndDipY + dy, 2, _dipHeight - 2);
+                Canvas.SetLeft(arrowCanvas, Canvas.GetLeft(arrowCanvas) + dx);
+                Canvas.SetTop(arrowCanvas, Canvas.GetTop(arrowCanvas) + dy);
+                e.Handled = true;
+            };
+            hitLine.PointerReleased += (_, e) =>
+            {
+                if (!isDragging) return;
+                isDragging = false;
+                hitLine.ReleasePointerCapture(e.Pointer);
+                PdfPoint newStart = pageInfo.DipToPdf(curStartDipX, curStartDipY, rot, _zoomScale);
+                PdfPoint newEnd = pageInfo.DipToPdf(curEndDipX, curEndDipY, rot, _zoomScale);
+                _viewModel.UpdateShapeWithUndo(shape, startBeforeDrag, endBeforeDrag, newStart, newEnd, notifyOnInitialExecute: true);
+                e.Handled = true;
+            };
+
+            // Endpoint knob drags
+            void WireKnob(Thumb knob, bool isStartKnob)
+            {
+                PdfPoint knobOldStart = shape.StartPoint;
+                PdfPoint knobOldEnd = shape.EndPoint;
+                knob.DragStarted += (_, _) =>
+                {
+                    if (!_viewModel.CanAnnotate) return;
+                    isDragging = true;
+                    _selectedShapeId = shape.Id;
+                    knobOldStart = shape.StartPoint;
+                    knobOldEnd = shape.EndPoint;
+                    _viewModel.HideSavedAnnotationLive(shape);
+                    shaftLine.Opacity = 1.0;
+                    headPoly.Opacity = 1.0;
+                    UpdateArrowChrome();
+                };
+                knob.DragDelta += (_, e) =>
+                {
+                    if (!_viewModel.CanAnnotate) return;
+                    if (isStartKnob)
+                    {
+                        curStartDipX = Math.Clamp(curStartDipX + e.HorizontalChange, 2, _dipWidth - 2);
+                        curStartDipY = Math.Clamp(curStartDipY + e.VerticalChange, 2, _dipHeight - 2);
+                    }
+                    else
+                    {
+                        curEndDipX = Math.Clamp(curEndDipX + e.HorizontalChange, 2, _dipWidth - 2);
+                        curEndDipY = Math.Clamp(curEndDipY + e.VerticalChange, 2, _dipHeight - 2);
+                    }
+                    LayoutArrowGeometry();
+                };
+                knob.DragCompleted += (_, _) =>
+                {
+                    isDragging = false;
+                    PdfPoint newStart = pageInfo.DipToPdf(curStartDipX, curStartDipY, rot, _zoomScale);
+                    PdfPoint newEnd = pageInfo.DipToPdf(curEndDipX, curEndDipY, rot, _zoomScale);
+                    _viewModel.UpdateShapeWithUndo(shape, knobOldStart, knobOldEnd, newStart, newEnd, notifyOnInitialExecute: true);
+                };
+            }
+
+            WireKnob(startKnob, isStartKnob: true);
+            WireKnob(endKnob, isStartKnob: false);
+
+            arrowCanvas.Children.Add(shaftLine);
+            arrowCanvas.Children.Add(headPoly);
+            arrowCanvas.Children.Add(hitLine);
+            arrowCanvas.Children.Add(startKnob);
+            arrowCanvas.Children.Add(endKnob);
+            arrowCanvas.Children.Add(delBtn);
+
+            InteractiveWidgetsCanvas.Children.Add(arrowCanvas);
+            _shapeInteractiveElements[shape.Id] = arrowCanvas;
+            return;
+        }
+
+        // Rectangle or Ellipse interactive movable & resizable shape
+        PdfRect dip = pageInfo.PdfRectToDipRect(shape.ShapeBounds, rot, _zoomScale);
+        double shapeW = Math.Max(14.0, dip.Width);
+        double shapeH = Math.Max(14.0, dip.Height);
+
+        var host = new Grid
+        {
+            Width = shapeW,
+            Height = shapeH,
+            Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0))
+        };
+        Canvas.SetLeft(host, Math.Clamp(dip.MinX, 0, Math.Max(0, _dipWidth - shapeW)));
+        Canvas.SetTop(host, Math.Clamp(dip.MinY, 0, Math.Max(0, _dipHeight - shapeH)));
+        ToolTipService.SetToolTip(host, "Drag to move shape");
+
+        Shape shapeVisual = shape.Kind == PdfShapeKind.Ellipse
+            ? new Ellipse
+            {
+                Stroke = strokeBrush,
+                StrokeThickness = thickness,
+                Fill = fillBrush,
+                Opacity = showVisual ? 1.0 : 0.0,
+                IsHitTestVisible = false
+            }
+            : new Rectangle
+            {
+                Stroke = strokeBrush,
+                StrokeThickness = thickness,
+                Fill = fillBrush,
+                Opacity = showVisual ? 1.0 : 0.0,
+                IsHitTestVisible = false
+            };
+
+        var selectionOutline = new Border
+        {
+            BorderBrush = softAccentBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(2),
+            Opacity = 0.0,
+            IsHitTestVisible = false
+        };
+
+        var resizeThumb = new Thumb
+        {
+            Width = 12,
+            Height = 12,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, -5, -5),
+            Background = whiteBrush,
+            BorderBrush = accentBrush,
+            BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(6),
+            Opacity = 0.0
+        };
+        ToolTipService.SetToolTip(resizeThumb, "Drag to resize (hold Shift for square/circle)");
+
+        var deleteBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE711", FontSize = 9, Foreground = whiteBrush },
+            Width = 20,
+            Height = 20,
+            MinWidth = 20,
+            MinHeight = 20,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(10),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, -10, -10, 0),
+            Background = new SolidColorBrush(Color.FromArgb(220, 196, 43, 28)),
+            BorderBrush = whiteBrush,
+            BorderThickness = new Thickness(1),
+            Opacity = 0.0
+        };
+        ToolTipService.SetToolTip(deleteBtn, "Delete shape");
+        deleteBtn.Click += (_, _) => _viewModel.DeleteAnnotationWithUndo(shape);
+
+        bool hovered = false;
+        bool dragging = false;
+        void UpdateChrome()
+        {
+            bool show = hovered || dragging || _selectedShapeId == shape.Id;
+            selectionOutline.Opacity = show ? 1.0 : 0.0;
+            resizeThumb.Opacity = show ? 1.0 : 0.0;
+            resizeThumb.IsHitTestVisible = show;
+            deleteBtn.Opacity = show ? 1.0 : 0.0;
+            deleteBtn.IsHitTestVisible = show;
+        }
+        UpdateChrome();
+
+        host.PointerEntered += (_, _) => { hovered = true; UpdateChrome(); };
+        host.PointerExited += (_, _) => { hovered = false; UpdateChrome(); };
+
+        double dragStartX = 0, dragStartY = 0;
+        PdfPoint oldStart = shape.StartPoint;
+        PdfPoint oldEnd = shape.EndPoint;
+        host.PointerPressed += (_, e) =>
+        {
+            if (!_viewModel.CanAnnotate) return;
+            dragging = true;
+            _selectedShapeId = shape.Id;
+            oldStart = shape.StartPoint;
+            oldEnd = shape.EndPoint;
+            _viewModel.HideSavedAnnotationLive(shape);
+            shapeVisual.Opacity = 1.0;
+            Windows.Foundation.Point pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
+            dragStartX = pt.X;
+            dragStartY = pt.Y;
+            host.CapturePointer(e.Pointer);
+            UpdateChrome();
+            e.Handled = true;
+        };
+        host.PointerMoved += (_, e) =>
+        {
+            if (!dragging) return;
+            Windows.Foundation.Point pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
+            double dx = pt.X - dragStartX;
+            double dy = pt.Y - dragStartY;
+            dragStartX = pt.X;
+            dragStartY = pt.Y;
+            Canvas.SetLeft(host, Math.Clamp(Canvas.GetLeft(host) + dx, 0, Math.Max(0, _dipWidth - host.Width)));
+            Canvas.SetTop(host, Math.Clamp(Canvas.GetTop(host) + dy, 0, Math.Max(0, _dipHeight - host.Height)));
+            e.Handled = true;
+        };
+        host.PointerReleased += (_, e) =>
+        {
+            if (!dragging) return;
+            dragging = false;
+            host.ReleasePointerCapture(e.Pointer);
+            double l = Canvas.GetLeft(host);
+            double t = Canvas.GetTop(host);
+            PdfRect newPdf = pageInfo.DipRectToPdfRect(new PdfRect(l, t, l + host.Width, t + host.Height), rot, _zoomScale);
+            _viewModel.UpdateShapeWithUndo(
+                shape,
+                oldStart,
+                oldEnd,
+                new PdfPoint(newPdf.MinX, newPdf.MaxY),
+                new PdfPoint(newPdf.MaxX, newPdf.MinY),
+                notifyOnInitialExecute: false);
+            UpdateChrome();
+            e.Handled = true;
+        };
+
+        PdfPoint resizeOldStart = shape.StartPoint;
+        PdfPoint resizeOldEnd = shape.EndPoint;
+        resizeThumb.DragStarted += (_, _) =>
+        {
+            if (!_viewModel.CanAnnotate) return;
+            dragging = true;
+            _selectedShapeId = shape.Id;
+            resizeOldStart = shape.StartPoint;
+            resizeOldEnd = shape.EndPoint;
+            _viewModel.HideSavedAnnotationLive(shape);
+            shapeVisual.Opacity = 1.0;
+            UpdateChrome();
+        };
+        resizeThumb.DragDelta += (_, e) =>
+        {
+            if (!_viewModel.CanAnnotate) return;
+            double curL = Canvas.GetLeft(host);
+            double curT = Canvas.GetTop(host);
+            double newW = Math.Clamp(host.Width + e.HorizontalChange, 14, Math.Max(14, _dipWidth - curL));
+            double newH = Math.Clamp(host.Height + e.VerticalChange, 14, Math.Max(14, _dipHeight - curT));
+            bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            if (shift)
+            {
+                double side = Math.Min(Math.Max(newW, newH), Math.Min(_dipWidth - curL, _dipHeight - curT));
+                newW = side;
+                newH = side;
+            }
+            host.Width = newW;
+            host.Height = newH;
+        };
+        resizeThumb.DragCompleted += (_, _) =>
+        {
+            dragging = false;
+            double l = Canvas.GetLeft(host);
+            double t = Canvas.GetTop(host);
+            PdfRect newPdf = pageInfo.DipRectToPdfRect(new PdfRect(l, t, l + host.Width, t + host.Height), rot, _zoomScale);
+            _viewModel.UpdateShapeWithUndo(
+                shape,
+                resizeOldStart,
+                resizeOldEnd,
+                new PdfPoint(newPdf.MinX, newPdf.MaxY),
+                new PdfPoint(newPdf.MaxX, newPdf.MinY),
+                notifyOnInitialExecute: false);
+            UpdateChrome();
+        };
+
+        host.Children.Add(shapeVisual);
+        host.Children.Add(selectionOutline);
+        host.Children.Add(resizeThumb);
+        host.Children.Add(deleteBtn);
+
+        InteractiveWidgetsCanvas.Children.Add(host);
+        _shapeInteractiveElements[shape.Id] = host;
+    }
+
+    private void AddImageControl(PdfPageInfo pageInfo, ImageAnnotationModel model)
+    {
+        if (_viewModel is null || model.PixelWidth <= 0 || model.PixelHeight <= 0 ||
+            model.BgraPixels.Length < model.PixelWidth * model.PixelHeight * 4)
+        {
+            return;
+        }
+
+        int rot = _viewModel.UserRotationDeltaDegrees;
+        PdfRect dip = pageInfo.PdfRectToDipRect(model.Bounds, rot, _zoomScale);
+        double w = Math.Clamp(Math.Max(28, dip.Width), 24, Math.Max(28, _dipWidth - 4));
+        double h = Math.Clamp(Math.Max(28, dip.Height), 24, Math.Max(28, _dipHeight - 4));
+        double left = Math.Clamp(dip.MinX, 0, Math.Max(0, _dipWidth - w));
+        double top = Math.Clamp(dip.MinY, 0, Math.Max(0, _dipHeight - h));
+
+        var wb = new WriteableBitmap(model.PixelWidth, model.PixelHeight);
+        using (Stream s = wb.PixelBuffer.AsStream())
+        {
+            s.Write(model.BgraPixels, 0, model.PixelWidth * model.PixelHeight * 4);
+        }
+        wb.Invalidate();
+
+        bool showOverlayImage = model.IsNew || model.IsModified;
+        var imgView = new Image
+        {
+            Source = wb,
+            Stretch = Stretch.Fill,
+            Opacity = showOverlayImage ? model.Opacity : 0.0,
+            IsHitTestVisible = false
+        };
+
+        var accentBrush = new SolidColorBrush(Color.FromArgb(220, 0, 120, 212));
+        var whiteBrush = new SolidColorBrush(Colors.White);
+
+        var outline = new Border
+        {
+            BorderBrush = accentBrush,
+            BorderThickness = new Thickness(1.5),
+            CornerRadius = new CornerRadius(2),
+            Opacity = 0.0,
+            IsHitTestVisible = false
+        };
+
+        var resizeThumb = new Thumb
+        {
+            Width = 13,
+            Height = 13,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, -6, -6),
+            Background = whiteBrush,
+            BorderBrush = accentBrush,
+            BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(7),
+            Opacity = 0.0
+        };
+        ToolTipService.SetToolTip(resizeThumb, "Drag to resize image (hold Shift for free ratio)");
+
+        var deleteBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE711", FontSize = 9, Foreground = whiteBrush },
+            Width = 22,
+            Height = 22,
+            MinWidth = 22,
+            MinHeight = 22,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(11),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, -10, -10, 0),
+            Background = new SolidColorBrush(Color.FromArgb(225, 196, 43, 28)),
+            BorderBrush = whiteBrush,
+            BorderThickness = new Thickness(1),
+            Opacity = 0.0
+        };
+        ToolTipService.SetToolTip(deleteBtn, "Delete image");
+        deleteBtn.Click += (_, _) => _viewModel.DeleteAnnotationWithUndo(model);
+
+        var container = new Grid
+        {
+            Width = w,
+            Height = h,
+            Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0))
+        };
+        Canvas.SetLeft(container, left);
+        Canvas.SetTop(container, top);
+        ToolTipService.SetToolTip(container, "Drag to move image");
+
+        bool isHovered = false;
+        bool isDragging = false;
+        void UpdateChrome()
+        {
+            bool show = isHovered || isDragging;
+            outline.Opacity = show ? 1.0 : 0.0;
+            resizeThumb.Opacity = show ? 1.0 : 0.0;
+            resizeThumb.IsHitTestVisible = show;
+            deleteBtn.Opacity = show ? 1.0 : 0.0;
+            deleteBtn.IsHitTestVisible = show;
+        }
+        UpdateChrome();
+
+        container.PointerEntered += (_, _) => { isHovered = true; UpdateChrome(); };
+        container.PointerExited += (_, _) => { isHovered = false; UpdateChrome(); };
+
+        double dragStartX = 0, dragStartY = 0;
+        PdfRect boundsBeforeDrag = model.Bounds;
+        container.PointerPressed += (_, e) =>
+        {
+            if (!_viewModel.CanAnnotate) return;
+            isDragging = true;
+            boundsBeforeDrag = model.Bounds;
+            _viewModel.HideSavedAnnotationLive(model);
+            imgView.Opacity = model.Opacity;
+            Windows.Foundation.Point pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
+            dragStartX = pt.X;
+            dragStartY = pt.Y;
+            container.CapturePointer(e.Pointer);
+            UpdateChrome();
+            e.Handled = true;
+        };
+        container.PointerMoved += (_, e) =>
+        {
+            if (!isDragging) return;
+            Windows.Foundation.Point pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
+            double dx = pt.X - dragStartX;
+            double dy = pt.Y - dragStartY;
+            dragStartX = pt.X;
+            dragStartY = pt.Y;
+            Canvas.SetLeft(container, Math.Clamp(Canvas.GetLeft(container) + dx, 0, Math.Max(0, _dipWidth - container.Width)));
+            Canvas.SetTop(container, Math.Clamp(Canvas.GetTop(container) + dy, 0, Math.Max(0, _dipHeight - container.Height)));
+            e.Handled = true;
+        };
+        container.PointerReleased += (_, e) =>
+        {
+            if (!isDragging) return;
+            isDragging = false;
+            container.ReleasePointerCapture(e.Pointer);
+            double l = Canvas.GetLeft(container);
+            double t = Canvas.GetTop(container);
+            PdfRect newPdf = pageInfo.DipRectToPdfRect(new PdfRect(l, t, l + container.Width, t + container.Height), rot, _zoomScale);
+            _viewModel.UpdateImageWithUndo(model, boundsBeforeDrag, newPdf, notifyOnInitialExecute: false);
+            UpdateChrome();
+            e.Handled = true;
+        };
+
+        PdfRect boundsBeforeResize = model.Bounds;
+        double naturalAspect = model.PixelHeight / (double)model.PixelWidth;
+        resizeThumb.DragStarted += (_, _) =>
+        {
+            if (!_viewModel.CanAnnotate) return;
+            isDragging = true;
+            boundsBeforeResize = model.Bounds;
+            _viewModel.HideSavedAnnotationLive(model);
+            imgView.Opacity = model.Opacity;
+            UpdateChrome();
+        };
+        resizeThumb.DragDelta += (_, e) =>
+        {
+            if (!_viewModel.CanAnnotate) return;
+            double curL = Canvas.GetLeft(container);
+            double curT = Canvas.GetTop(container);
+            bool freeRatio = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            double newW = Math.Clamp(container.Width + e.HorizontalChange, 28, Math.Max(28, _dipWidth - curL));
+            double newH;
+            if (freeRatio)
+            {
+                newH = Math.Clamp(container.Height + e.VerticalChange, 28, Math.Max(28, _dipHeight - curT));
+            }
+            else
+            {
+                newH = newW * naturalAspect;
+                if (newH > _dipHeight - curT)
+                {
+                    newH = Math.Max(28, _dipHeight - curT);
+                    newW = Math.Max(28, newH / naturalAspect);
+                }
+            }
+            container.Width = newW;
+            container.Height = newH;
+        };
+        resizeThumb.DragCompleted += (_, _) =>
+        {
+            isDragging = false;
+            double l = Canvas.GetLeft(container);
+            double t = Canvas.GetTop(container);
+            PdfRect newPdf = pageInfo.DipRectToPdfRect(new PdfRect(l, t, l + container.Width, t + container.Height), rot, _zoomScale);
+            _viewModel.UpdateImageWithUndo(model, boundsBeforeResize, newPdf, notifyOnInitialExecute: false);
+            UpdateChrome();
+        };
+
+        container.Children.Add(imgView);
+        container.Children.Add(outline);
+        container.Children.Add(resizeThumb);
+        container.Children.Add(deleteBtn);
+
+        InteractiveWidgetsCanvas.Children.Add(container);
+        _nonShapeInteractiveElements.Add(container);
     }
 
     private void AddFreeTextControl(PdfPageInfo pageInfo, FreeTextAnnotationModel model)
@@ -573,26 +1375,26 @@ public sealed partial class PdfPageView : UserControl
         int rot = _viewModel.UserRotationDeltaDegrees;
         bool inverted = _viewModel.DarkModePageInversion;
         PdfRect dipBounds = pageInfo.PdfRectToDipRect(model.Bounds, rot, _zoomScale);
-        double w = Math.Clamp(Math.Max(150, dipBounds.Width), 120, Math.Max(150, _dipWidth - 8));
-        double h = Math.Clamp(Math.Max(68, dipBounds.Height), 64, Math.Max(68, _dipHeight - 8));
+        double minH = Math.Max(28.0, model.FontSize * _zoomScale * 1.55 + 10.0);
+        double w = Math.Clamp(Math.Max(140, dipBounds.Width), 96, Math.Max(140, _dipWidth - 8));
+        double h = Math.Clamp(Math.Max(minH, dipBounds.Height), minH, Math.Max(minH, _dipHeight - 8));
         double left = Math.Clamp(dipBounds.MinX, 0, Math.Max(0, _dipWidth - w));
         double top = Math.Clamp(dipBounds.MinY, 0, Math.Max(0, _dipHeight - h));
 
         var editBgBrush = new SolidColorBrush(inverted
-            ? Color.FromArgb(238, 34, 34, 34)
-            : Color.FromArgb(238, 255, 255, 255));
-        var idleBgBrush = new SolidColorBrush(model.NativeAnnotIndex >= 0
-            ? (inverted ? Color.FromArgb(255, 27, 27, 27) : Colors.White)
-            : Colors.Transparent);
-        var activeBorderBrush = new SolidColorBrush(Color.FromArgb(190, 0, 120, 212));
+            ? Color.FromArgb(190, 32, 32, 36)
+            : Color.FromArgb(195, 255, 255, 255));
+        var activeBorderBrush = new SolidColorBrush(Color.FromArgb(155, 0, 120, 212));
         var transparentBrush = new SolidColorBrush(Colors.Transparent);
+        var whiteBrush = new SolidColorBrush(Colors.White);
 
+        // Borderless, ultra-clean text container directly over the PDF page
         var container = new Grid
         {
             Width = w,
             Height = h,
             RequestedTheme = inverted ? ElementTheme.Dark : ElementTheme.Light,
-            Background = string.IsNullOrWhiteSpace(model.Text) ? editBgBrush : idleBgBrush,
+            Background = string.IsNullOrWhiteSpace(model.Text) ? editBgBrush : transparentBrush,
             BorderBrush = string.IsNullOrWhiteSpace(model.Text) ? activeBorderBrush : transparentBrush,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(4)
@@ -600,119 +1402,247 @@ public sealed partial class PdfPageView : UserControl
         Canvas.SetLeft(container, left);
         Canvas.SetTop(container, top);
 
-        container.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
-        container.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-        // Drag handle bar + delete button
-        var headerBar = new Grid
-        {
-            Background = new SolidColorBrush(Color.FromArgb(215, 0, 120, 212)),
-            Padding = new Thickness(6, 0, 2, 0),
-            CornerRadius = new CornerRadius(3, 3, 0, 0)
-        };
-        var dragHint = new FontIcon
-        {
-            Glyph = "\uE76F",
-            FontSize = 11,
-            Foreground = new SolidColorBrush(Colors.White),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var headerTitle = new TextBlock
-        {
-            Text = "Text",
-            FontSize = 11,
-            Foreground = new SolidColorBrush(Colors.White),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(18, 0, 0, 0)
-        };
-        var deleteBtn = new Button
-        {
-            Content = new FontIcon { Glyph = "\uE711", FontSize = 10, Foreground = new SolidColorBrush(Colors.White) },
-            Padding = new Thickness(4, 2, 4, 2),
-            MinWidth = 20,
-            MinHeight = 18,
-            Background = transparentBrush,
-            BorderThickness = new Thickness(0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        ToolTipService.SetToolTip(headerBar, "Drag to move text box");
-        ToolTipService.SetToolTip(deleteBtn, "Delete text box");
-        deleteBtn.Click += (_, _) => _viewModel.DeleteAnnotationWithUndo(model);
-        headerBar.Children.Add(dragHint);
-        headerBar.Children.Add(headerTitle);
-        headerBar.Children.Add(deleteBtn);
-
-        double dragStartX = 0, dragStartY = 0;
-        bool dragging = false;
-        PdfRect boundsBeforeDrag = model.Bounds;
-        headerBar.PointerPressed += (_, e) =>
-        {
-            if (!_viewModel.CanAnnotate) return;
-            dragging = true;
-            boundsBeforeDrag = model.Bounds;
-            var pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
-            dragStartX = pt.X;
-            dragStartY = pt.Y;
-            headerBar.CapturePointer(e.Pointer);
-            e.Handled = true;
-        };
-        headerBar.PointerMoved += (_, e) =>
-        {
-            if (!dragging) return;
-            var pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
-            double dx = pt.X - dragStartX;
-            double dy = pt.Y - dragStartY;
-            dragStartX = pt.X;
-            dragStartY = pt.Y;
-            Canvas.SetLeft(container, Math.Clamp(Canvas.GetLeft(container) + dx, 0, Math.Max(0, _dipWidth - container.Width)));
-            Canvas.SetTop(container, Math.Clamp(Canvas.GetTop(container) + dy, 0, Math.Max(0, _dipHeight - container.Height)));
-        };
-        headerBar.PointerReleased += (_, e) =>
-        {
-            if (!dragging) return;
-            dragging = false;
-            headerBar.ReleasePointerCapture(e.Pointer);
-            double l = Canvas.GetLeft(container);
-            double t = Canvas.GetTop(container);
-            PdfRect newPdfBounds = pageInfo.DipRectToPdfRect(new PdfRect(l, t, l + container.Width, t + container.Height), rot, _zoomScale);
-            _viewModel.RecordFreeTextEditWithUndo(model, boundsBeforeDrag, newPdfBounds, model.Text, model.Text, notifyOnInitialExecute: false);
-        };
+        bool nativeSavedUnmodified = model.NativeAnnotIndex >= 0 && !model.IsModified;
 
         var textBox = new TextBox
         {
             Text = model.Text,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
-            MinHeight = 32,
-            Padding = new Thickness(6, 4, 14, 4),
+            MinHeight = 26,
+            Padding = new Thickness(4, 2, 10, 2),
             BorderThickness = new Thickness(0),
-            PlaceholderText = "Type text...",
-            IsReadOnly = !_viewModel.CanAnnotate
+            PlaceholderText = "Type here...",
+            IsReadOnly = !_viewModel.CanAnnotate,
+            Opacity = nativeSavedUnmodified ? 0.0 : 1.0
         };
         ApplyFreeTextVisualStyle(textBox, model, inverted);
         AutomationProperties.SetName(textBox, "Added text annotation");
 
-        // Bottom-right resize thumb
+        // Sleek floating mini formatting pill positioned ABOVE the text box (zero clutter inside text!)
+        var pillStack = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 3,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var dragHandle = new Border
+        {
+            Width = 22,
+            Height = 22,
+            CornerRadius = new CornerRadius(11),
+            Background = transparentBrush,
+            Child = new FontIcon
+            {
+                Glyph = "\uE76F",
+                FontSize = 11,
+                Opacity = 0.75,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        ToolTipService.SetToolTip(dragHandle, "Drag to move text");
+        pillStack.Children.Add(dragHandle);
+
+        var fontSizeLabel = new TextBlock
+        {
+            Text = $"{Math.Round(model.FontSize)}",
+            FontSize = 11,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(2, 0, 2, 0),
+            Opacity = 0.85
+        };
+
+        Button CreateMiniPillBtn(object content, string tooltip)
+        {
+            var btn = new Button
+            {
+                Content = content,
+                MinWidth = 22,
+                MinHeight = 22,
+                Height = 22,
+                Padding = new Thickness(4, 0, 4, 0),
+                CornerRadius = new CornerRadius(11),
+                Background = transparentBrush,
+                BorderThickness = new Thickness(0),
+                IsTabStop = false
+            };
+            ToolTipService.SetToolTip(btn, tooltip);
+            return btn;
+        }
+
+        Button decFontBtn = CreateMiniPillBtn(new TextBlock { Text = "A-", FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }, "Decrease font size");
+        Button incFontBtn = CreateMiniPillBtn(new TextBlock { Text = "A+", FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }, "Increase font size");
+
+        void UpdateStyleInline(double? newSize, PdfAnnotationColor? newColor)
+        {
+            if (!_viewModel.CanAnnotate) return;
+            _viewModel.HideSavedAnnotationLive(model);
+            textBox.Opacity = 1.0;
+            double sz = Math.Clamp(newSize ?? model.FontSize, 8.0, 48.0);
+            PdfAnnotationColor col = newColor ?? model.TextColor;
+            _viewModel.FreeTextFontSize = sz;
+            _viewModel.FreeTextColor = col;
+            _viewModel.UpdateFreeTextStyle(model, sz, col, model.LineSpacing);
+            ApplyFreeTextVisualStyle(textBox, model, inverted);
+            fontSizeLabel.Text = $"{Math.Round(model.FontSize)}";
+        }
+
+        decFontBtn.Click += (_, _) => UpdateStyleInline(model.FontSize - 2.0, null);
+        incFontBtn.Click += (_, _) => UpdateStyleInline(model.FontSize + 2.0, null);
+
+        pillStack.Children.Add(decFontBtn);
+        pillStack.Children.Add(fontSizeLabel);
+        pillStack.Children.Add(incFontBtn);
+        pillStack.Children.Add(new Border
+        {
+            Width = 1,
+            Height = 14,
+            Margin = new Thickness(2, 0, 2, 0),
+            Background = new SolidColorBrush(Color.FromArgb(60, 128, 128, 128))
+        });
+
+        var quickColors = new (string Name, PdfAnnotationColor Col)[]
+        {
+            ("Black", PdfAnnotationColor.InkBlack),
+            ("Blue", PdfAnnotationColor.InkBlue),
+            ("Red", PdfAnnotationColor.InkRed),
+            ("Green", PdfAnnotationColor.InkGreen)
+        };
+        foreach ((string cName, PdfAnnotationColor cVal) in quickColors)
+        {
+            PdfAnnotationColor capturedColor = cVal;
+            var dot = new Button
+            {
+                Width = 14,
+                Height = 14,
+                MinWidth = 14,
+                MinHeight = 14,
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(7),
+                Background = new SolidColorBrush(Color.FromArgb(255, cVal.R, cVal.G, cVal.B)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(90, 160, 160, 160)),
+                BorderThickness = new Thickness(1),
+                IsTabStop = false
+            };
+            ToolTipService.SetToolTip(dot, $"{cName} text");
+            dot.Click += (_, _) => UpdateStyleInline(null, capturedColor);
+            pillStack.Children.Add(dot);
+        }
+
+        pillStack.Children.Add(new Border
+        {
+            Width = 1,
+            Height = 14,
+            Margin = new Thickness(2, 0, 2, 0),
+            Background = new SolidColorBrush(Color.FromArgb(60, 128, 128, 128))
+        });
+
+        Button deleteBtn = CreateMiniPillBtn(
+            new FontIcon { Glyph = "\uE74D", FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(230, 196, 43, 28)) },
+            "Delete text");
+        deleteBtn.Click += (_, _) => _viewModel.DeleteAnnotationWithUndo(model);
+        pillStack.Children.Add(deleteBtn);
+
+        var floatingToolbar = new Border
+        {
+            Height = 28,
+            Padding = new Thickness(5, 2, 5, 2),
+            CornerRadius = new CornerRadius(14),
+            RequestedTheme = inverted ? ElementTheme.Dark : ElementTheme.Light,
+            Background = new SolidColorBrush(inverted ? Color.FromArgb(242, 42, 42, 46) : Color.FromArgb(245, 250, 250, 252)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(70, 120, 120, 128)),
+            BorderThickness = new Thickness(1),
+            Child = pillStack,
+            Opacity = 0.0,
+            IsHitTestVisible = false
+        };
+        floatingToolbar.Shadow = new ThemeShadow();
+
+        void PositionFloatingToolbar()
+        {
+            double boxLeft = Canvas.GetLeft(container);
+            double boxTop = Canvas.GetTop(container);
+            double tbTop = boxTop >= 36.0 ? boxTop - 32.0 : Math.Min(_dipHeight - 30.0, boxTop + container.Height + 4.0);
+            double tbLeft = Math.Clamp(boxLeft, 2.0, Math.Max(2.0, _dipWidth - 235.0));
+            Canvas.SetLeft(floatingToolbar, tbLeft);
+            Canvas.SetTop(floatingToolbar, Math.Max(2.0, tbTop));
+        }
+        PositionFloatingToolbar();
+
+        // Subtle circular bottom-right resize dot (only visible on focus/hover)
         var resizeThumb = new Thumb
         {
-            Width = 14,
-            Height = 14,
+            Width = 10,
+            Height = 10,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Bottom,
-            Background = new SolidColorBrush(Color.FromArgb(200, 0, 120, 212)),
-            CornerRadius = new CornerRadius(2, 0, 3, 0)
+            Margin = new Thickness(0, 0, -4, -4),
+            Background = whiteBrush,
+            BorderBrush = activeBorderBrush,
+            BorderThickness = new Thickness(1.5),
+            CornerRadius = new CornerRadius(5)
         };
-        ToolTipService.SetToolTip(resizeThumb, "Drag to resize");
+        ToolTipService.SetToolTip(resizeThumb, "Drag to resize text box");
+
+        // Drag move via pill drag handle
+        double dragStartX = 0, dragStartY = 0;
+        bool dragging = false;
+        PdfRect boundsBeforeDrag = model.Bounds;
+        dragHandle.PointerPressed += (_, e) =>
+        {
+            if (!_viewModel.CanAnnotate) return;
+            dragging = true;
+            boundsBeforeDrag = model.Bounds;
+            _viewModel.HideSavedAnnotationLive(model);
+            textBox.Opacity = 1.0;
+            Windows.Foundation.Point pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
+            dragStartX = pt.X;
+            dragStartY = pt.Y;
+            dragHandle.CapturePointer(e.Pointer);
+            e.Handled = true;
+        };
+        dragHandle.PointerMoved += (_, e) =>
+        {
+            if (!dragging) return;
+            Windows.Foundation.Point pt = e.GetCurrentPoint(InteractiveWidgetsCanvas).Position;
+            double dx = pt.X - dragStartX;
+            double dy = pt.Y - dragStartY;
+            dragStartX = pt.X;
+            dragStartY = pt.Y;
+            Canvas.SetLeft(container, Math.Clamp(Canvas.GetLeft(container) + dx, 0, Math.Max(0, _dipWidth - container.Width)));
+            Canvas.SetTop(container, Math.Clamp(Canvas.GetTop(container) + dy, 0, Math.Max(0, _dipHeight - container.Height)));
+            PositionFloatingToolbar();
+            e.Handled = true;
+        };
+        dragHandle.PointerReleased += (_, e) =>
+        {
+            if (!dragging) return;
+            dragging = false;
+            dragHandle.ReleasePointerCapture(e.Pointer);
+            double l = Canvas.GetLeft(container);
+            double t = Canvas.GetTop(container);
+            PdfRect newPdfBounds = pageInfo.DipRectToPdfRect(new PdfRect(l, t, l + container.Width, t + container.Height), rot, _zoomScale);
+            _viewModel.RecordFreeTextEditWithUndo(model, boundsBeforeDrag, newPdfBounds, model.Text, model.Text, notifyOnInitialExecute: false);
+            e.Handled = true;
+        };
+
         PdfRect boundsBeforeResize = model.Bounds;
-        resizeThumb.DragStarted += (_, _) => boundsBeforeResize = model.Bounds;
+        resizeThumb.DragStarted += (_, _) =>
+        {
+            boundsBeforeResize = model.Bounds;
+            _viewModel.HideSavedAnnotationLive(model);
+            textBox.Opacity = 1.0;
+        };
         resizeThumb.DragDelta += (_, e) =>
         {
             double curLeft = Canvas.GetLeft(container);
             double curTop = Canvas.GetTop(container);
-            container.Width = Math.Clamp(container.Width + e.HorizontalChange, 110, Math.Max(110, _dipWidth - curLeft));
-            container.Height = Math.Clamp(container.Height + e.VerticalChange, 56, Math.Max(56, _dipHeight - curTop));
+            container.Width = Math.Clamp(container.Width + e.HorizontalChange, 84, Math.Max(84, _dipWidth - curLeft));
+            container.Height = Math.Clamp(container.Height + e.VerticalChange, 28, Math.Max(28, _dipHeight - curTop));
+            PositionFloatingToolbar();
         };
         resizeThumb.DragCompleted += (_, _) =>
         {
@@ -723,35 +1653,33 @@ public sealed partial class PdfPageView : UserControl
         };
 
         bool isFocused = false;
-        bool isHovered = false;
+        bool isBoxHovered = false;
+        bool isToolbarHovered = false;
         void UpdateChromeVisibility()
         {
-            bool showChrome = isFocused || isHovered || string.IsNullOrWhiteSpace(textBox.Text);
-            headerBar.Opacity = showChrome ? 1.0 : 0.0;
-            headerBar.IsHitTestVisible = showChrome;
+            bool showChrome = isFocused || isBoxHovered || isToolbarHovered || dragging || string.IsNullOrWhiteSpace(textBox.Text);
+            floatingToolbar.Opacity = showChrome ? 1.0 : 0.0;
+            floatingToolbar.IsHitTestVisible = showChrome;
             resizeThumb.Opacity = showChrome ? 1.0 : 0.0;
             resizeThumb.IsHitTestVisible = showChrome;
             container.BorderBrush = showChrome ? activeBorderBrush : transparentBrush;
-            container.Background = showChrome ? editBgBrush : idleBgBrush;
+            container.Background = showChrome ? editBgBrush : transparentBrush;
+            PositionFloatingToolbar();
         }
 
         UpdateChromeVisibility();
-        container.PointerEntered += (_, _) =>
-        {
-            isHovered = true;
-            UpdateChromeVisibility();
-        };
-        container.PointerExited += (_, _) =>
-        {
-            isHovered = false;
-            UpdateChromeVisibility();
-        };
+        container.PointerEntered += (_, _) => { isBoxHovered = true; UpdateChromeVisibility(); };
+        container.PointerExited += (_, _) => { isBoxHovered = false; UpdateChromeVisibility(); };
+        floatingToolbar.PointerEntered += (_, _) => { isToolbarHovered = true; UpdateChromeVisibility(); };
+        floatingToolbar.PointerExited += (_, _) => { isToolbarHovered = false; UpdateChromeVisibility(); };
 
         string committedText = model.Text;
         textBox.GotFocus += (_, _) =>
         {
             isFocused = true;
             _activeFreeTextModel = model;
+            _viewModel.HideSavedAnnotationLive(model);
+            textBox.Opacity = 1.0;
             UpdateChromeVisibility();
         };
         textBox.TextChanged += (_, _) =>
@@ -759,6 +1687,27 @@ public sealed partial class PdfPageView : UserControl
             model.Text = textBox.Text;
             model.IsModified = true;
             _viewModel.MarkUnsavedWithoutRedraw();
+
+            // Smoothly auto-grow box height as user types multiple lines
+            int lineBreaks = Math.Max(1, textBox.Text.Split('\n').Length);
+            double approxCharsPerLine = Math.Max(8.0, (container.Width - 16.0) / Math.Max(5.5, textBox.FontSize * 0.56));
+            int wrappedLines = 0;
+            foreach (string seg in textBox.Text.Split('\n'))
+            {
+                wrappedLines += Math.Max(1, (int)Math.Ceiling(Math.Max(1, seg.Length) / approxCharsPerLine));
+            }
+            int effectiveLines = Math.Max(lineBreaks, wrappedLines);
+            double desiredH = effectiveLines * (textBox.FontSize * 1.42) + 14.0;
+            double curTop = Canvas.GetTop(container);
+            if (desiredH > container.Height && curTop + desiredH < _dipHeight - 4.0)
+            {
+                container.Height = Math.Clamp(desiredH, container.Height, Math.Max(container.Height, _dipHeight - curTop - 4.0));
+                double curLeft = Canvas.GetLeft(container);
+                model.Bounds = pageInfo.DipRectToPdfRect(
+                    new PdfRect(curLeft, curTop, curLeft + container.Width, curTop + container.Height),
+                    rot,
+                    _zoomScale);
+            }
             UpdateChromeVisibility();
         };
         textBox.LostFocus += (_, _) =>
@@ -785,15 +1734,14 @@ public sealed partial class PdfPageView : UserControl
             }
         };
 
-        Grid.SetRow(headerBar, 0);
-        Grid.SetRow(textBox, 1);
-        Grid.SetRow(resizeThumb, 1);
-        container.Children.Add(headerBar);
         container.Children.Add(textBox);
         container.Children.Add(resizeThumb);
 
         InteractiveWidgetsCanvas.Children.Add(container);
-        _freeTextControls[model.Id] = (container, textBox, headerBar, resizeThumb, model, inverted);
+        InteractiveWidgetsCanvas.Children.Add(floatingToolbar);
+        _nonShapeInteractiveElements.Add(container);
+        _nonShapeInteractiveElements.Add(floatingToolbar);
+        _freeTextControls[model.Id] = (container, textBox, floatingToolbar, resizeThumb, model, inverted);
 
         if (_pendingFocusFreeTextId == model.Id)
         {
@@ -818,14 +1766,14 @@ public sealed partial class PdfPageView : UserControl
 
         var fgBrush = new SolidColorBrush(displayColor);
         var placeholderBrush = new SolidColorBrush(inverted
-            ? Color.FromArgb(150, 210, 210, 210)
-            : Color.FromArgb(150, 90, 90, 90));
+            ? Color.FromArgb(140, 210, 210, 210)
+            : Color.FromArgb(140, 90, 90, 90));
         var transparentBrush = new SolidColorBrush(Colors.Transparent);
 
         double fontDip = Math.Max(9.0, model.FontSize * _zoomScale);
-        double extraPadY = Math.Max(0.0, (Math.Clamp(model.LineSpacing, 1.0, 2.5) - 1.0) * 6.0);
+        double extraPadY = Math.Max(0.0, (Math.Clamp(model.LineSpacing, 1.0, 2.5) - 1.0) * 5.0);
         textBox.FontSize = fontDip;
-        textBox.Padding = new Thickness(6, 4 + extraPadY, 14, 4 + extraPadY);
+        textBox.Padding = new Thickness(4, 2 + extraPadY, 10, 2 + extraPadY);
         textBox.Foreground = fgBrush;
         textBox.Background = transparentBrush;
 
@@ -928,6 +1876,7 @@ public sealed partial class PdfPageView : UserControl
 
         pinButton.Flyout = flyout;
         InteractiveWidgetsCanvas.Children.Add(pinButton);
+        _nonShapeInteractiveElements.Add(pinButton);
 
         if (openInitially)
         {
@@ -1118,6 +2067,7 @@ public sealed partial class PdfPageView : UserControl
             Canvas.SetLeft(control, dipBounds.MinX);
             Canvas.SetTop(control, dipBounds.MinY);
             InteractiveWidgetsCanvas.Children.Add(control);
+            _nonShapeInteractiveElements.Add(control);
         }
     }
 
@@ -1168,7 +2118,9 @@ public sealed partial class PdfPageView : UserControl
             return;
         }
 
+        bool actAsFreehandHighlight = _viewModel.ActiveTool == PdfAnnotationTool.Highlight && _viewModel.IsFreehandHighlighter;
         bool actAsDraw = _viewModel.ActiveTool == PdfAnnotationTool.Draw ||
+                         actAsFreehandHighlight ||
                          (pp.PointerDeviceType == PointerDeviceType.Pen && _viewModel.ActiveTool == PdfAnnotationTool.Cursor);
 
         if (actAsDraw)
@@ -1178,20 +2130,48 @@ public sealed partial class PdfPageView : UserControl
                 return;
             }
 
+            _isDrawingFreehandHighlight = actAsFreehandHighlight;
             _liveInkPoints.Clear();
             float pressure = pp.PointerDeviceType == PointerDeviceType.Pen ? pp.Properties.Pressure : 0.5f;
             _liveInkPoints.Add(new InkStrokePoint(pdfPt.X, pdfPt.Y, pressure));
 
+            PdfAnnotationColor drawColor = actAsFreehandHighlight ? _viewModel.HighlightColor : _viewModel.InkColor;
+            double drawOpacity = actAsFreehandHighlight ? _viewModel.HighlightOpacity : _viewModel.InkOpacity;
+            byte drawAlpha = (byte)Math.Clamp(Math.Round(drawOpacity * 255.0), 30, 255);
+            double drawWidth = actAsFreehandHighlight
+                ? _viewModel.FreehandHighlighterWidth
+                : _viewModel.InkStrokeWidth * (0.6 + pressure * 0.8);
+
             _liveInkPolyline = new Polyline
             {
-                Stroke = new SolidColorBrush(Color.FromArgb(_viewModel.InkColor.A, _viewModel.InkColor.R, _viewModel.InkColor.G, _viewModel.InkColor.B)),
-                StrokeThickness = Math.Max(1.0, _viewModel.InkStrokeWidth * _zoomScale * (0.6 + pressure * 0.8)),
+                Stroke = new SolidColorBrush(Color.FromArgb(drawAlpha, drawColor.R, drawColor.G, drawColor.B)),
+                StrokeThickness = Math.Max(1.0, drawWidth * _zoomScale),
                 StrokeLineJoin = PenLineJoin.Round,
                 StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round
             };
             _liveInkPolyline.Points.Add(pp.Position);
             AnnotationInkCanvas.Children.Add(_liveInkPolyline);
+            return;
+        }
+
+        if (_viewModel.IsShapeToolActive)
+        {
+            if (!_viewModel.CanAnnotate)
+            {
+                return;
+            }
+
+            if (_selectedShapeId is not null)
+            {
+                _selectedShapeId = null;
+                RedrawAnnotationsAndWidgets();
+            }
+
+            _isDrawingShape = true;
+            _shapeStartPdfPt = pdfPt;
+            _shapeEndPdfPt = pdfPt;
+            ClearLiveShapePreview();
             return;
         }
 
@@ -1202,28 +2182,8 @@ public sealed partial class PdfPageView : UserControl
             e.Handled = true;
             if (_viewModel.CanAnnotate)
             {
-                double boxW = Math.Clamp(220.0 * _zoomScale, 150.0, Math.Max(150.0, _dipWidth - 8.0));
-                double boxH = Math.Clamp(76.0 * _zoomScale, 68.0, Math.Max(68.0, _dipHeight - 8.0));
-                double left = Math.Clamp(pp.Position.X - 6.0, 4.0, Math.Max(4.0, _dipWidth - boxW - 4.0));
-                double top = Math.Clamp(pp.Position.Y - 22.0, 4.0, Math.Max(4.0, _dipHeight - boxH - 4.0));
-
-                PdfRect pdfBounds = pageInfo.DipRectToPdfRect(
-                    new PdfRect(left, top, left + boxW, top + boxH),
-                    _viewModel.UserRotationDeltaDegrees,
-                    _zoomScale);
-
-                var model = new FreeTextAnnotationModel
-                {
-                    PageIndex = _pageIndex,
-                    Bounds = pdfBounds,
-                    Text = string.Empty,
-                    FontSize = _viewModel.FreeTextFontSize,
-                    TextColor = _viewModel.FreeTextColor,
-                    LineSpacing = _viewModel.FreeTextLineSpacing
-                };
-                _pendingFocusFreeTextId = model.Id;
+                PlaceFreeTextAtDipPosition(pageInfo, pp.Position.X, pp.Position.Y, string.Empty, autoFocus: true);
                 _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
-                _viewModel.AddAnnotationWithUndo(model);
             }
             return;
         }
@@ -1251,6 +2211,11 @@ public sealed partial class PdfPageView : UserControl
         }
 
         // Cursor or Highlight mode: start synchronous drag selection / highlight tracking
+        if (_selectedShapeId is not null)
+        {
+            _selectedShapeId = null;
+            RedrawAnnotationsAndWidgets();
+        }
         _dragStartPdfPt = pdfPt;
         _dragCurrentPdfPt = pdfPt;
         _selectionRects = Array.Empty<PdfRect>();
@@ -1310,6 +2275,17 @@ public sealed partial class PdfPageView : UserControl
             return;
         }
 
+        if (_isDrawingShape)
+        {
+            bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            PdfShapeKind kind = GetActiveShapeKind();
+            _shapeEndPdfPt = ConstrainShapeEndPoint(_shapeStartPdfPt, pdfPt, kind, shift);
+            ClearLiveShapePreview();
+            ShapeAnnotationModel preview = BuildCurrentShapeModel(kind, _shapeStartPdfPt, _shapeEndPdfPt);
+            _liveShapeElements.AddRange(RenderShapeToCanvas(AnnotationInkCanvas, pageInfo, preview));
+            return;
+        }
+
         _dragCurrentPdfPt = pdfPt;
         UpdateDragSelectionGeometry(pageInfo);
         RedrawSelectionAndCaret();
@@ -1334,18 +2310,43 @@ public sealed partial class PdfPageView : UserControl
         {
             AnnotationInkCanvas.Children.Remove(_liveInkPolyline);
             _liveInkPolyline = null;
+            bool wasFreehandHl = _isDrawingFreehandHighlight;
+            _isDrawingFreehandHighlight = false;
 
             if (_liveInkPoints.Count > 0)
             {
+                PdfAnnotationColor baseCol = wasFreehandHl ? _viewModel.HighlightColor : _viewModel.InkColor;
+                double op = wasFreehandHl ? _viewModel.HighlightOpacity : _viewModel.InkOpacity;
+                byte alpha = (byte)Math.Clamp(Math.Round(op * 255.0), 30, 255);
                 var ink = new InkAnnotationModel
                 {
                     PageIndex = _pageIndex,
                     Strokes = { new List<InkStrokePoint>(_liveInkPoints) },
-                    Color = _viewModel.InkColor,
-                    StrokeWidth = _viewModel.InkStrokeWidth
+                    Color = new PdfAnnotationColor(alpha, baseCol.R, baseCol.G, baseCol.B),
+                    StrokeWidth = wasFreehandHl ? _viewModel.FreehandHighlighterWidth : _viewModel.InkStrokeWidth
                 };
                 _liveInkPoints.Clear();
                 _viewModel.AddAnnotationWithUndo(ink);
+            }
+            return;
+        }
+
+        if (_isDrawingShape)
+        {
+            _isDrawingShape = false;
+            ClearLiveShapePreview();
+
+            PointerPoint shpPp = e.GetCurrentPoint(PointerOverlay);
+            PdfPoint endPdf = pageInfo.DipToPdf(shpPp.Position.X, shpPp.Position.Y, _viewModel.UserRotationDeltaDegrees, _zoomScale);
+            bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            PdfShapeKind kind = GetActiveShapeKind();
+            _shapeEndPdfPt = ConstrainShapeEndPoint(_shapeStartPdfPt, endPdf, kind, shift);
+
+            if (double.Hypot(_shapeEndPdfPt.X - _shapeStartPdfPt.X, _shapeEndPdfPt.Y - _shapeStartPdfPt.Y) >= 5.0)
+            {
+                ShapeAnnotationModel shape = BuildCurrentShapeModel(kind, _shapeStartPdfPt, _shapeEndPdfPt);
+                _selectedShapeId = shape.Id;
+                _viewModel.AddAnnotationWithUndo(shape);
             }
             return;
         }
@@ -1622,12 +2623,104 @@ public sealed partial class PdfPageView : UserControl
     private void OnOverlayPointerCanceled(object sender, PointerRoutedEventArgs e)
     {
         _isPointerDown = false;
+        _isDrawingFreehandHighlight = false;
+        _isDrawingShape = false;
+        ClearLiveShapePreview();
         if (_liveInkPolyline is not null)
         {
             AnnotationInkCanvas.Children.Remove(_liveInkPolyline);
             _liveInkPolyline = null;
         }
         _liveInkPoints.Clear();
+    }
+
+    private void ClearLiveShapePreview()
+    {
+        foreach (UIElement el in _liveShapeElements)
+        {
+            AnnotationInkCanvas.Children.Remove(el);
+        }
+        _liveShapeElements.Clear();
+    }
+
+    private PdfShapeKind GetActiveShapeKind() => (_viewModel?.ActiveTool) switch
+    {
+        PdfAnnotationTool.ShapeEllipse => PdfShapeKind.Ellipse,
+        PdfAnnotationTool.ShapeArrow => PdfShapeKind.Arrow,
+        _ => PdfShapeKind.Rectangle
+    };
+
+    private ShapeAnnotationModel BuildCurrentShapeModel(PdfShapeKind kind, PdfPoint startPdf, PdfPoint endPdf)
+    {
+        PdfAnnotationColor stroke = _viewModel?.ShapeStrokeColor ?? PdfAnnotationColor.InkRed;
+        PdfAnnotationColor? fill = _viewModel?.ShapeUseFill == true && kind != PdfShapeKind.Arrow
+            ? new PdfAnnotationColor(55, stroke.R, stroke.G, stroke.B)
+            : null;
+        return new ShapeAnnotationModel
+        {
+            PageIndex = _pageIndex,
+            Kind = kind,
+            StartPoint = startPdf,
+            EndPoint = endPdf,
+            StrokeColor = stroke,
+            FillColor = fill,
+            StrokeWidth = _viewModel?.ShapeStrokeWidth ?? 2.5,
+            Opacity = _viewModel?.ShapeOpacity ?? 1.0
+        };
+    }
+
+    private static PdfPoint ConstrainShapeEndPoint(PdfPoint start, PdfPoint end, PdfShapeKind kind, bool shift)
+    {
+        if (!shift)
+        {
+            return end;
+        }
+
+        double dx = end.X - start.X;
+        double dy = end.Y - start.Y;
+        if (kind == PdfShapeKind.Arrow)
+        {
+            double len = double.Hypot(dx, dy);
+            double angle = Math.Atan2(dy, dx);
+            double snapped = Math.Round(angle / (Math.PI / 4.0)) * (Math.PI / 4.0);
+            return new PdfPoint(start.X + len * Math.Cos(snapped), start.Y + len * Math.Sin(snapped));
+        }
+
+        double side = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        return new PdfPoint(start.X + Math.Sign(dx == 0 ? 1 : dx) * side, start.Y + Math.Sign(dy == 0 ? 1 : dy) * side);
+    }
+
+    private void PlaceFreeTextAtDipPosition(PdfPageInfo pageInfo, double dipX, double dipY, string initialText, bool autoFocus)
+    {
+        if (_viewModel is null || !_viewModel.CanAnnotate)
+        {
+            return;
+        }
+
+        double boxW = Math.Clamp(210.0 * _zoomScale, 140.0, Math.Max(140.0, _dipWidth - 8.0));
+        double boxH = Math.Clamp(Math.Max(34.0, _viewModel.FreeTextFontSize * _zoomScale * 1.65 + 10.0), 32.0, Math.Max(42.0, _dipHeight - 8.0));
+        double left = Math.Clamp(dipX - 4.0, 4.0, Math.Max(4.0, _dipWidth - boxW - 4.0));
+        double top = Math.Clamp(dipY - 12.0, 4.0, Math.Max(4.0, _dipHeight - boxH - 4.0));
+
+        PdfRect pdfBounds = pageInfo.DipRectToPdfRect(
+            new PdfRect(left, top, left + boxW, top + boxH),
+            _viewModel.UserRotationDeltaDegrees,
+            _zoomScale);
+
+        var model = new FreeTextAnnotationModel
+        {
+            PageIndex = _pageIndex,
+            Bounds = pdfBounds,
+            Text = initialText,
+            FontSize = _viewModel.FreeTextFontSize,
+            TextColor = _viewModel.FreeTextColor,
+            LineSpacing = _viewModel.FreeTextLineSpacing
+        };
+        if (autoFocus)
+        {
+            _pendingFocusFreeTextId = model.Id;
+        }
+        _viewModel.AddAnnotationWithUndo(model);
     }
 
     private void TryEraseAtPdfPoint(PdfPoint pdfPt)
@@ -1649,6 +2742,7 @@ public sealed partial class PdfPageView : UserControl
             {
                 HighlightAnnotationModel hl => hl.QuadRects.Any(q => q.Contains(pdfPt.X, pdfPt.Y, hitTolerance)),
                 InkAnnotationModel ink => ink.Strokes.Any(s => s.Any(pt => double.Hypot(pt.X - pdfPt.X, pt.Y - pdfPt.Y) <= Math.Max(hitTolerance, ink.StrokeWidth + 4))),
+                ShapeAnnotationModel shape => HitTestShape(shape, pdfPt, hitTolerance),
                 _ => annot.GetBoundingBox().Contains(pdfPt.X, pdfPt.Y, hitTolerance)
             };
 
@@ -1660,6 +2754,56 @@ public sealed partial class PdfPageView : UserControl
         }
     }
 
+    private static bool HitTestShape(ShapeAnnotationModel shape, PdfPoint pt, double tol)
+    {
+        double t = Math.Max(tol, shape.StrokeWidth + 4.0);
+        if (shape.Kind == PdfShapeKind.Arrow)
+        {
+            return DistancePointToSegment(pt, shape.StartPoint, shape.EndPoint) <= t;
+        }
+
+        PdfRect b = shape.ShapeBounds;
+        if (!b.Contains(pt.X, pt.Y, t))
+        {
+            return false;
+        }
+        if (shape.FillColor is { A: > 0 })
+        {
+            return true;
+        }
+
+        if (shape.Kind == PdfShapeKind.Ellipse)
+        {
+            double rx = Math.Max(1.0, b.Width / 2.0);
+            double ry = Math.Max(1.0, b.Height / 2.0);
+            double cx = (b.MinX + b.MaxX) / 2.0;
+            double cy = (b.MinY + b.MaxY) / 2.0;
+            double norm = Math.Sqrt(Math.Pow((pt.X - cx) / rx, 2) + Math.Pow((pt.Y - cy) / ry, 2));
+            double band = t / Math.Max(1.0, Math.Min(rx, ry));
+            return Math.Abs(norm - 1.0) <= band;
+        }
+
+        bool nearLeft = Math.Abs(pt.X - b.MinX) <= t;
+        bool nearRight = Math.Abs(pt.X - b.MaxX) <= t;
+        bool nearBottom = Math.Abs(pt.Y - b.MinY) <= t;
+        bool nearTop = Math.Abs(pt.Y - b.MaxY) <= t;
+        return nearLeft || nearRight || nearBottom || nearTop;
+    }
+
+    private static double DistancePointToSegment(PdfPoint p, PdfPoint a, PdfPoint b)
+    {
+        double dx = b.X - a.X;
+        double dy = b.Y - a.Y;
+        double lenSq = dx * dx + dy * dy;
+        if (lenSq < 1e-6)
+        {
+            return double.Hypot(p.X - a.X, p.Y - a.Y);
+        }
+
+        double proj = Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / lenSq, 0.0, 1.0);
+        return double.Hypot(p.X - (a.X + proj * dx), p.Y - (a.Y + proj * dy));
+    }
+
     private void OnOverlayRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         if (_viewModel is null)
@@ -1667,6 +2811,7 @@ public sealed partial class PdfPageView : UserControl
             return;
         }
 
+        Windows.Foundation.Point clickDip = e.GetPosition(PointerOverlay);
         var menu = new MenuFlyout
         {
             ShouldConstrainToRootBounds = false,
@@ -1674,94 +2819,301 @@ public sealed partial class PdfPageView : UserControl
             SystemBackdrop = new DesktopAcrylicBackdrop()
         };
 
-        var copyItem = new MenuFlyoutItem
+        IReadOnlyList<ContextMenuItemConfig> items = ContextMenuConfigService.GetItems();
+        foreach (ContextMenuItemConfig cfg in items)
         {
-            Text = "Copy",
-            Icon = new FontIcon { Glyph = "\uE8C8" },
-            IsEnabled = _viewModel.CanCopyText && !string.IsNullOrEmpty(_selectedText)
-        };
-        copyItem.Click += (_, _) => CopySelectedTextToClipboard();
-        menu.Items.Add(copyItem);
-
-        var highlightSub = new MenuFlyoutSubItem
-        {
-            Text = "Highlight",
-            Icon = new FontIcon { Glyph = "\uE7E6" },
-            IsEnabled = _viewModel.CanAnnotate && _selectionRects.Count > 0
-        };
-        var palette = new (string Name, PdfAnnotationColor Color)[]
-        {
-            ("Yellow", PdfAnnotationColor.Yellow),
-            ("Green", PdfAnnotationColor.Green),
-            ("Cyan", PdfAnnotationColor.Cyan),
-            ("Pink", PdfAnnotationColor.Pink),
-            ("Red", PdfAnnotationColor.Red)
-        };
-        foreach ((string name, PdfAnnotationColor color) in palette)
-        {
-            var swatchItem = new MenuFlyoutItem
+            if (!cfg.IsVisible)
             {
-                Text = name,
-                Icon = new FontIcon
+                continue;
+            }
+
+            switch (cfg.Action)
+            {
+                case ContextMenuActionId.CopyText:
                 {
-                    Glyph = "\uE91F",
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, color.R, color.G, color.B))
+                    var copyItem = new MenuFlyoutItem
+                    {
+                        Text = cfg.Label,
+                        Icon = new FontIcon { Glyph = "\uE8C8" },
+                        IsEnabled = _viewModel.CanCopyText && !string.IsNullOrEmpty(_selectedText)
+                    };
+                    copyItem.Click += (_, _) => CopySelectedTextToClipboard();
+                    menu.Items.Add(copyItem);
+                    break;
                 }
-            };
-            swatchItem.Click += (_, _) =>
-            {
-                if (_selectionRects.Count == 0) return;
-                _viewModel.HighlightColor = color;
-                var hl = new HighlightAnnotationModel
-                {
-                    PageIndex = _pageIndex,
-                    QuadRects = _selectionRects.ToList(),
-                    Color = color,
-                    Opacity = _viewModel.HighlightOpacity
-                };
-                _selectionRects = Array.Empty<PdfRect>();
-                _selectedText = string.Empty;
-                RedrawSelectionAndCaret();
-                _viewModel.AddAnnotationWithUndo(hl);
-            };
-            highlightSub.Items.Add(swatchItem);
-        }
-        menu.Items.Add(highlightSub);
 
-        var addNoteItem = new MenuFlyoutItem
-        {
-            Text = "Add comment",
-            Icon = new FontIcon { Glyph = "\uE90A" },
-            IsEnabled = _viewModel.CanAnnotate
-        };
-        addNoteItem.Click += (_, _) =>
-        {
-            if (GetPageInfo() is not { } pageInfo) return;
-            var pt = e.GetPosition(PointerOverlay);
-            PdfPoint pdfPt = pageInfo.DipToPdf(pt.X, pt.Y, _viewModel.UserRotationDeltaDegrees, _zoomScale);
-            _viewModel.AddAnnotationWithUndo(new StickyNoteAnnotationModel
-            {
-                PageIndex = _pageIndex,
-                X = pdfPt.X,
-                Y = pdfPt.Y,
-                Text = string.Empty,
-                Color = _viewModel.HighlightColor,
-                IsOpen = true
-            });
-        };
-        menu.Items.Add(addNoteItem);
+                case ContextMenuActionId.HighlightSelection:
+                {
+                    var highlightSub = new MenuFlyoutSubItem
+                    {
+                        Text = cfg.Label,
+                        Icon = new FontIcon { Glyph = "\uE7E6" },
+                        IsEnabled = _viewModel.CanAnnotate
+                    };
+                    var palette = new (string Name, PdfAnnotationColor Color)[]
+                    {
+                        ("Yellow", PdfAnnotationColor.Yellow),
+                        ("Green", PdfAnnotationColor.Green),
+                        ("Cyan", PdfAnnotationColor.Cyan),
+                        ("Pink", PdfAnnotationColor.Pink),
+                        ("Red", PdfAnnotationColor.Red),
+                        ("Orange", PdfAnnotationColor.Orange),
+                        ("Lavender", PdfAnnotationColor.Lavender)
+                    };
+                    foreach ((string name, PdfAnnotationColor color) in palette)
+                    {
+                        var swatchItem = new MenuFlyoutItem
+                        {
+                            Text = name,
+                            Icon = new FontIcon
+                            {
+                                Glyph = "\uE91F",
+                                Foreground = new SolidColorBrush(Color.FromArgb(255, color.R, color.G, color.B))
+                            }
+                        };
+                        swatchItem.Click += (_, _) =>
+                        {
+                            _viewModel.HighlightColor = color;
+                            if (_selectionRects.Count > 0)
+                            {
+                                var hl = new HighlightAnnotationModel
+                                {
+                                    PageIndex = _pageIndex,
+                                    QuadRects = _selectionRects.ToList(),
+                                    Color = color,
+                                    Opacity = _viewModel.HighlightOpacity
+                                };
+                                _selectionRects = Array.Empty<PdfRect>();
+                                _selectedText = string.Empty;
+                                RedrawSelectionAndCaret();
+                                _viewModel.AddAnnotationWithUndo(hl);
+                            }
+                            else
+                            {
+                                _viewModel.ActiveTool = PdfAnnotationTool.Highlight;
+                            }
+                        };
+                        highlightSub.Items.Add(swatchItem);
+                    }
+                    menu.Items.Add(highlightSub);
+                    break;
+                }
+
+                case ContextMenuActionId.QuickPen:
+                {
+                    var penSub = new MenuFlyoutSubItem
+                    {
+                        Text = cfg.Label,
+                        Icon = new FontIcon { Glyph = "\uEE56" },
+                        IsEnabled = _viewModel.CanAnnotate
+                    };
+                    for (int pIdx = 0; pIdx < _viewModel.PenPresets.Count; pIdx++)
+                    {
+                        int capturedIdx = pIdx;
+                        PenPreset preset = _viewModel.PenPresets[capturedIdx];
+                        var pItem = new MenuFlyoutItem
+                        {
+                            Text = $"{preset.Name} ({preset.StrokeWidth:0.#}pt)",
+                            Icon = new FontIcon
+                            {
+                                Glyph = "\uE91F",
+                                Foreground = new SolidColorBrush(Color.FromArgb(255, preset.Color.R, preset.Color.G, preset.Color.B))
+                            }
+                        };
+                        pItem.Click += (_, _) => _viewModel.SelectPenPreset(capturedIdx, activateTool: true);
+                        penSub.Items.Add(pItem);
+                    }
+                    menu.Items.Add(penSub);
+                    break;
+                }
+
+                case ContextMenuActionId.QuickShapes:
+                {
+                    var shapesSub = new MenuFlyoutSubItem
+                    {
+                        Text = cfg.Label,
+                        Icon = new FontIcon { Glyph = "\uF158" },
+                        IsEnabled = _viewModel.CanAnnotate
+                    };
+                    var sqItem = new MenuFlyoutItem { Text = "Square / Rectangle", Icon = new FontIcon { Glyph = "\uE739" } };
+                    sqItem.Click += (_, _) => _viewModel.SelectShape(PdfShapeKind.Rectangle, activateTool: true);
+                    var cirItem = new MenuFlyoutItem { Text = "Circle / Oval", Icon = new FontIcon { Glyph = "\uEA3A" } };
+                    cirItem.Click += (_, _) => _viewModel.SelectShape(PdfShapeKind.Ellipse, activateTool: true);
+                    var arrItem = new MenuFlyoutItem { Text = "Arrow", Icon = new FontIcon { Glyph = "\uE72A" } };
+                    arrItem.Click += (_, _) => _viewModel.SelectShape(PdfShapeKind.Arrow, activateTool: true);
+                    shapesSub.Items.Add(sqItem);
+                    shapesSub.Items.Add(cirItem);
+                    shapesSub.Items.Add(arrItem);
+                    menu.Items.Add(shapesSub);
+                    break;
+                }
+
+                case ContextMenuActionId.AddTextHere:
+                {
+                    var addTextItem = new MenuFlyoutItem
+                    {
+                        Text = cfg.Label,
+                        Icon = new FontIcon { Glyph = "\uE8D2" },
+                        IsEnabled = _viewModel.CanAnnotate
+                    };
+                    addTextItem.Click += (_, _) =>
+                    {
+                        if (GetPageInfo() is { } pageInfo)
+                        {
+                            _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
+                            PlaceFreeTextAtDipPosition(pageInfo, clickDip.X, clickDip.Y, string.Empty, autoFocus: true);
+                        }
+                    };
+                    menu.Items.Add(addTextItem);
+                    break;
+                }
+
+                case ContextMenuActionId.PasteImageHere:
+                {
+                    var pasteImgItem = new MenuFlyoutItem
+                    {
+                        Text = cfg.Label,
+                        Icon = new FontIcon { Glyph = "\uEB9F" },
+                        IsEnabled = _viewModel.CanAnnotate
+                    };
+                    pasteImgItem.Click += (_, _) =>
+                    {
+                        if (GetPageInfo() is { } pageInfo)
+                        {
+                            PdfPoint pdfPt = pageInfo.DipToPdf(clickDip.X, clickDip.Y, _viewModel.UserRotationDeltaDegrees, _zoomScale);
+                            PasteImageAtPointRequested?.Invoke(this, (_pageIndex, pdfPt));
+                        }
+                    };
+                    menu.Items.Add(pasteImgItem);
+                    break;
+                }
+
+                case ContextMenuActionId.AddNoteHere:
+                {
+                    var addNoteItem = new MenuFlyoutItem
+                    {
+                        Text = cfg.Label,
+                        Icon = new FontIcon { Glyph = "\uE90A" },
+                        IsEnabled = _viewModel.CanAnnotate
+                    };
+                    addNoteItem.Click += (_, _) =>
+                    {
+                        if (GetPageInfo() is not { } pageInfo) return;
+                        PdfPoint pdfPt = pageInfo.DipToPdf(clickDip.X, clickDip.Y, _viewModel.UserRotationDeltaDegrees, _zoomScale);
+                        _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
+                        _viewModel.AddAnnotationWithUndo(new StickyNoteAnnotationModel
+                        {
+                            PageIndex = _pageIndex,
+                            X = pdfPt.X,
+                            Y = pdfPt.Y,
+                            Text = string.Empty,
+                            Color = _viewModel.HighlightColor,
+                            IsOpen = true
+                        });
+                    };
+                    menu.Items.Add(addNoteItem);
+                    break;
+                }
+
+                case ContextMenuActionId.CustomTextStamp:
+                {
+                    string stampText = cfg.CustomText ?? cfg.Label;
+                    var stampItem = new MenuFlyoutItem
+                    {
+                        Text = cfg.Label,
+                        Icon = new FontIcon { Glyph = "\uE70F" },
+                        IsEnabled = _viewModel.CanAnnotate
+                    };
+                    stampItem.Click += (_, _) =>
+                    {
+                        if (GetPageInfo() is { } pageInfo)
+                        {
+                            _viewModel.ActiveTool = PdfAnnotationTool.Cursor;
+                            PlaceFreeTextAtDipPosition(pageInfo, clickDip.X, clickDip.Y, stampText, autoFocus: false);
+                        }
+                    };
+                    menu.Items.Add(stampItem);
+                    break;
+                }
+
+                case ContextMenuActionId.ZoomIn:
+                {
+                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE8A3" } };
+                    item.Click += (_, _) => _viewModel.ZoomInCommand.Execute(null);
+                    menu.Items.Add(item);
+                    break;
+                }
+
+                case ContextMenuActionId.ZoomOut:
+                {
+                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE71F" } };
+                    item.Click += (_, _) => _viewModel.ZoomOutCommand.Execute(null);
+                    menu.Items.Add(item);
+                    break;
+                }
+
+                case ContextMenuActionId.FitToWidth:
+                {
+                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE9A6" } };
+                    item.Click += (_, _) => _viewModel.FitToWidthCommand.Execute(null);
+                    menu.Items.Add(item);
+                    break;
+                }
+
+                case ContextMenuActionId.RotateClockwise:
+                {
+                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE7AD" } };
+                    item.Click += (_, _) => _viewModel.RotateClockwiseCommand.Execute(null);
+                    menu.Items.Add(item);
+                    break;
+                }
+
+                case ContextMenuActionId.ReadAloudFromPage:
+                {
+                    var item = new MenuFlyoutItem { Text = cfg.Label, Icon = new FontIcon { Glyph = "\uE767" } };
+                    item.Click += (_, _) => ReadAloudFromPageRequested?.Invoke(this, _pageIndex);
+                    menu.Items.Add(item);
+                    break;
+                }
+
+                case ContextMenuActionId.PrintDocument:
+                {
+                    var item = new MenuFlyoutItem
+                    {
+                        Text = cfg.Label,
+                        Icon = new FontIcon { Glyph = "\uE749" },
+                        IsEnabled = _viewModel.CanPrint
+                    };
+                    item.Click += (_, _) => _viewModel.PrintCommand.Execute(null);
+                    menu.Items.Add(item);
+                    break;
+                }
+            }
+        }
 
         menu.Items.Add(new MenuFlyoutSeparator());
-
-        var readAloudItem = new MenuFlyoutItem
+        var customizeItem = new MenuFlyoutItem
         {
-            Text = "Read aloud from this page",
-            Icon = new FontIcon { Glyph = "\uE767" }
+            Text = "Customize context menu...",
+            Icon = new FontIcon { Glyph = "\uE713" }
         };
-        readAloudItem.Click += (_, _) => ReadAloudFromPageRequested?.Invoke(this, _pageIndex);
-        menu.Items.Add(readAloudItem);
+        customizeItem.Click += async (_, _) =>
+        {
+            try
+            {
+                if (XamlRoot is not null)
+                {
+                    await ContextMenuEditorDialog.ShowAsync(XamlRoot);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.WriteCrashLog("CustomizeContextMenu", ex);
+            }
+        };
+        menu.Items.Add(customizeItem);
 
-        menu.ShowAt(PointerOverlay, e.GetPosition(PointerOverlay));
+        menu.ShowAt(PointerOverlay, clickDip);
     }
 
     private async void OnPageKeyDown(object sender, KeyRoutedEventArgs e)

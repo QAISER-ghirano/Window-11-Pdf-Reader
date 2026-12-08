@@ -109,10 +109,57 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
     private double _highlightOpacity = 0.45;
 
     [ObservableProperty]
+    private int _selectedHighlighterPresetIndex;
+
+    [ObservableProperty]
+    private bool _isFreehandHighlighter;
+
+    [ObservableProperty]
+    private double _freehandHighlighterWidth = 16.0;
+
+    [ObservableProperty]
     private PdfAnnotationColor _inkColor = PdfAnnotationColor.InkBlue;
 
     [ObservableProperty]
-    private double _inkStrokeWidth = 3.0;
+    private double _inkStrokeWidth = 2.0;
+
+    [ObservableProperty]
+    private double _inkOpacity = 1.0;
+
+    [ObservableProperty]
+    private int _selectedPenPresetIndex;
+
+    [ObservableProperty]
+    private PdfShapeKind _activeShapeKind = PdfShapeKind.Rectangle;
+
+    [ObservableProperty]
+    private PdfAnnotationColor _shapeStrokeColor = PdfAnnotationColor.InkRed;
+
+    [ObservableProperty]
+    private bool _shapeUseFill;
+
+    [ObservableProperty]
+    private double _shapeStrokeWidth = 2.5;
+
+    [ObservableProperty]
+    private double _shapeOpacity = 1.0;
+
+    public List<PenPreset> PenPresets { get; } = new()
+    {
+        new PenPreset { Name = "Fine Pen", Color = PdfAnnotationColor.InkBlue, StrokeWidth = 2.0, Opacity = 1.0 },
+        new PenPreset { Name = "Medium Pen", Color = PdfAnnotationColor.InkBlack, StrokeWidth = 4.0, Opacity = 1.0 },
+        new PenPreset { Name = "Bold Marker", Color = PdfAnnotationColor.InkRed, StrokeWidth = 8.0, Opacity = 0.85 }
+    };
+
+    public List<HighlighterPreset> HighlighterPresets { get; } = new()
+    {
+        new HighlighterPreset { Name = "Yellow", Color = PdfAnnotationColor.Yellow, Opacity = 0.45, IsFreehand = false, FreehandWidth = 16.0 },
+        new HighlighterPreset { Name = "Green", Color = PdfAnnotationColor.Green, Opacity = 0.45, IsFreehand = false, FreehandWidth = 16.0 },
+        new HighlighterPreset { Name = "Pink Marker", Color = PdfAnnotationColor.Pink, Opacity = 0.45, IsFreehand = true, FreehandWidth = 18.0 }
+    };
+
+    public bool IsShapeToolActive =>
+        ActiveTool is PdfAnnotationTool.ShapeRectangle or PdfAnnotationTool.ShapeEllipse or PdfAnnotationTool.ShapeArrow;
 
     [ObservableProperty]
     private double _freeTextFontSize = 14.0;
@@ -185,6 +232,8 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
     public event EventHandler<SearchMatch>? NavigateToSearchMatchRequested;
     public event EventHandler? ViewportRefreshRequested;
     public event EventHandler<int>? PageOverlayChanged;
+    public event EventHandler<int>? PageRenderInvalidated;
+    public event EventHandler? PasteImageRequested;
     public event EventHandler? OpenFileRequested;
     public event EventHandler? SaveRequested;
     public event EventHandler? SaveAsRequested;
@@ -201,6 +250,122 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
             CanRedo = _undoRedo.CanRedo;
         };
     }
+
+    partial void OnActiveToolChanged(PdfAnnotationTool value) => OnPropertyChanged(nameof(IsShapeToolActive));
+
+    partial void OnInkColorChanged(PdfAnnotationColor value)
+    {
+        if (SelectedPenPresetIndex >= 0 && SelectedPenPresetIndex < PenPresets.Count)
+        {
+            PenPresets[SelectedPenPresetIndex].Color = value;
+        }
+    }
+
+    partial void OnInkStrokeWidthChanged(double value)
+    {
+        if (SelectedPenPresetIndex >= 0 && SelectedPenPresetIndex < PenPresets.Count)
+        {
+            PenPresets[SelectedPenPresetIndex].StrokeWidth = value;
+        }
+    }
+
+    partial void OnInkOpacityChanged(double value)
+    {
+        if (SelectedPenPresetIndex >= 0 && SelectedPenPresetIndex < PenPresets.Count)
+        {
+            PenPresets[SelectedPenPresetIndex].Opacity = value;
+        }
+    }
+
+    partial void OnHighlightColorChanged(PdfAnnotationColor value)
+    {
+        if (SelectedHighlighterPresetIndex >= 0 && SelectedHighlighterPresetIndex < HighlighterPresets.Count)
+        {
+            HighlighterPresets[SelectedHighlighterPresetIndex].Color = value;
+        }
+    }
+
+    partial void OnHighlightOpacityChanged(double value)
+    {
+        if (SelectedHighlighterPresetIndex >= 0 && SelectedHighlighterPresetIndex < HighlighterPresets.Count)
+        {
+            HighlighterPresets[SelectedHighlighterPresetIndex].Opacity = value;
+        }
+    }
+
+    partial void OnIsFreehandHighlighterChanged(bool value)
+    {
+        if (SelectedHighlighterPresetIndex >= 0 && SelectedHighlighterPresetIndex < HighlighterPresets.Count)
+        {
+            HighlighterPresets[SelectedHighlighterPresetIndex].IsFreehand = value;
+        }
+    }
+
+    partial void OnFreehandHighlighterWidthChanged(double value)
+    {
+        if (SelectedHighlighterPresetIndex >= 0 && SelectedHighlighterPresetIndex < HighlighterPresets.Count)
+        {
+            HighlighterPresets[SelectedHighlighterPresetIndex].FreehandWidth = value;
+        }
+    }
+
+    public void SelectPenPreset(int index, bool activateTool = true)
+    {
+        if (index < 0 || index >= PenPresets.Count)
+        {
+            return;
+        }
+
+        SelectedPenPresetIndex = index;
+        PenPreset preset = PenPresets[index];
+        InkColor = preset.Color;
+        InkStrokeWidth = preset.StrokeWidth;
+        InkOpacity = preset.Opacity;
+        if (activateTool)
+        {
+            ActiveTool = PdfAnnotationTool.Draw;
+        }
+    }
+
+    public void SelectHighlighterPreset(int index, bool activateTool = true)
+    {
+        if (index < 0 || index >= HighlighterPresets.Count)
+        {
+            return;
+        }
+
+        SelectedHighlighterPresetIndex = index;
+        HighlighterPreset preset = HighlighterPresets[index];
+        HighlightColor = preset.Color;
+        HighlightOpacity = preset.Opacity;
+        IsFreehandHighlighter = preset.IsFreehand;
+        FreehandHighlighterWidth = preset.FreehandWidth;
+        if (activateTool)
+        {
+            ActiveTool = PdfAnnotationTool.Highlight;
+        }
+    }
+
+    public void SelectShape(PdfShapeKind kind, bool activateTool = true)
+    {
+        ActiveShapeKind = kind;
+        if (activateTool)
+        {
+            ActiveTool = kind switch
+            {
+                PdfShapeKind.Ellipse => PdfAnnotationTool.ShapeEllipse,
+                PdfShapeKind.Arrow => PdfAnnotationTool.ShapeArrow,
+                _ => PdfAnnotationTool.ShapeRectangle
+            };
+        }
+    }
+
+    public PdfAnnotationTool ActiveShapeTool => ActiveShapeKind switch
+    {
+        PdfShapeKind.Ellipse => PdfAnnotationTool.ShapeEllipse,
+        PdfShapeKind.Arrow => PdfAnnotationTool.ShapeArrow,
+        _ => PdfAnnotationTool.ShapeRectangle
+    };
 
     partial void OnDocumentTitleChanged(string value) => OnPropertyChanged(nameof(TabHeaderText));
     partial void OnHasUnsavedChangesChanged(bool value) => OnPropertyChanged(nameof(TabHeaderText));
@@ -427,11 +592,170 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
             () =>
             {
                 annotation.IsDeleted = true;
+                if (annotation.NativeAnnotIndex >= 0)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
                 MarkDirtyAndNotifyPage(pageIdx);
             },
             () =>
             {
                 annotation.IsDeleted = false;
+                if (annotation.NativeAnnotIndex >= 0)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
+                MarkDirtyAndNotifyPage(pageIdx);
+            });
+
+        _undoRedo.RecordAndExecute(action);
+    }
+
+    /// <summary>
+    /// Hides the baked PDFium copy of a saved annotation immediately when the user starts
+    /// moving, resizing, or editing it, so there is never a duplicate ghost underneath.
+    /// </summary>
+    public void HideSavedAnnotationLive(PdfAnnotationModel annotation)
+    {
+        if (annotation.NativeAnnotIndex < 0)
+        {
+            return;
+        }
+
+        if (!annotation.IsModified)
+        {
+            annotation.IsModified = true;
+            SyncHiddenNativeAnnotationsForPage(annotation.PageIndex);
+        }
+    }
+
+    public void SyncHiddenNativeAnnotationsForPage(int pageIdx)
+    {
+        if (_session is null)
+        {
+            return;
+        }
+
+        IEnumerable<int> hidden = _pageAnnotations.TryGetValue(pageIdx, out List<PdfAnnotationModel>? list)
+            ? list.Where(a => a.NativeAnnotIndex >= 0 && (a.IsDeleted || a.IsModified)).Select(a => a.NativeAnnotIndex)
+            : Array.Empty<int>();
+
+        _session.SetHiddenNativeAnnotations(pageIdx, hidden);
+        _renderCache?.InvalidatePage(pageIdx);
+        PageRenderInvalidated?.Invoke(this, pageIdx);
+    }
+
+    public void UpdateShapeWithUndo(
+        ShapeAnnotationModel model,
+        PdfPoint oldStart,
+        PdfPoint oldEnd,
+        PdfPoint newStart,
+        PdfPoint newEnd,
+        bool notifyOnInitialExecute = true)
+    {
+        if (!CanAnnotate)
+        {
+            return;
+        }
+
+        if (Math.Abs(oldStart.X - newStart.X) < 0.05 &&
+            Math.Abs(oldStart.Y - newStart.Y) < 0.05 &&
+            Math.Abs(oldEnd.X - newEnd.X) < 0.05 &&
+            Math.Abs(oldEnd.Y - newEnd.Y) < 0.05)
+        {
+            return;
+        }
+
+        int pageIdx = model.PageIndex;
+        bool isInitialExecute = true;
+        var action = new DelegateUndoAction(
+            "Move or resize shape",
+            () =>
+            {
+                model.StartPoint = newStart;
+                model.EndPoint = newEnd;
+                bool wasModified = model.IsModified;
+                model.IsModified = true;
+                if (model.NativeAnnotIndex >= 0 && !wasModified)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
+
+                if (isInitialExecute && !notifyOnInitialExecute)
+                {
+                    isInitialExecute = false;
+                    HasUnsavedChanges = true;
+                }
+                else
+                {
+                    isInitialExecute = false;
+                    MarkDirtyAndNotifyPage(pageIdx);
+                }
+            },
+            () =>
+            {
+                model.StartPoint = oldStart;
+                model.EndPoint = oldEnd;
+                model.IsModified = true;
+                if (model.NativeAnnotIndex >= 0)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
+                MarkDirtyAndNotifyPage(pageIdx);
+            });
+
+        _undoRedo.RecordAndExecute(action);
+    }
+
+    public void UpdateImageWithUndo(
+        ImageAnnotationModel model,
+        PdfRect oldBounds,
+        PdfRect newBounds,
+        bool notifyOnInitialExecute = false)
+    {
+        if (!CanAnnotate)
+        {
+            return;
+        }
+
+        if (oldBounds == newBounds)
+        {
+            return;
+        }
+
+        int pageIdx = model.PageIndex;
+        bool isInitialExecute = true;
+        var action = new DelegateUndoAction(
+            "Move or resize image",
+            () =>
+            {
+                model.Bounds = newBounds;
+                bool wasModified = model.IsModified;
+                model.IsModified = true;
+                if (model.NativeAnnotIndex >= 0 && !wasModified)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
+
+                if (isInitialExecute && !notifyOnInitialExecute)
+                {
+                    isInitialExecute = false;
+                    HasUnsavedChanges = true;
+                }
+                else
+                {
+                    isInitialExecute = false;
+                    MarkDirtyAndNotifyPage(pageIdx);
+                }
+            },
+            () =>
+            {
+                model.Bounds = oldBounds;
+                model.IsModified = true;
+                if (model.NativeAnnotIndex >= 0)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
                 MarkDirtyAndNotifyPage(pageIdx);
             });
 
@@ -467,7 +791,12 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
             {
                 model.Bounds = newBounds;
                 model.Text = newText;
+                bool wasModified = model.IsModified;
                 model.IsModified = true;
+                if (model.NativeAnnotIndex >= 0 && !wasModified)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
                 if (isInitialExecute && !notifyOnInitialExecute)
                 {
                     isInitialExecute = false;
@@ -484,6 +813,10 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
                 model.Bounds = oldBounds;
                 model.Text = oldText;
                 model.IsModified = true;
+                if (model.NativeAnnotIndex >= 0)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
                 MarkDirtyAndNotifyPage(pageIdx);
             });
 
@@ -516,7 +849,12 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
                 model.FontSize = newFontSize;
                 model.TextColor = newColor;
                 model.LineSpacing = newLineSpacing;
+                bool wasModified = model.IsModified;
                 model.IsModified = true;
+                if (model.NativeAnnotIndex >= 0 && !wasModified)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
                 if (isInitialExecute)
                 {
                     isInitialExecute = false;
@@ -533,6 +871,10 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
                 model.TextColor = oldColor;
                 model.LineSpacing = oldSpacing;
                 model.IsModified = true;
+                if (model.NativeAnnotIndex >= 0)
+                {
+                    SyncHiddenNativeAnnotationsForPage(pageIdx);
+                }
                 MarkDirtyAndNotifyPage(pageIdx);
             });
 
@@ -884,6 +1226,9 @@ public sealed partial class PdfTabViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private void ToggleDarkModeInversion() => DarkModePageInversion = !DarkModePageInversion;
+
+    [RelayCommand]
+    private void PasteImage() => PasteImageRequested?.Invoke(this, EventArgs.Empty);
 
     private void UnloadCurrentSession()
     {
