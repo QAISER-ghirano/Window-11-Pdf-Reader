@@ -1,4 +1,4 @@
 # GitHub Linguist language classification
-*.rs linguist-detectable=true
+*.rs linguist-language=Rust linguist-detectable=true
 docs/** linguist-documentation=true
 assets/** linguist-vendored=true

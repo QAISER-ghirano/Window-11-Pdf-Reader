@@ -1,3 +1,5 @@
+//! Build script for Rust PDF Reader v2.0.0 — embeds the Windows application icon and resources.
+
 use std::path::PathBuf;
 use std::process::Command;
 
