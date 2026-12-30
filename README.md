@@ -65,7 +65,7 @@ Version **2.0.0** is a complete ground-up rewrite from C#/.NET 9/WinUI 3 to **na
 
 ## Technology Stack & Languages Used
 
-- **Core Application — Rust (`edition 2021`, ~90% of codebase):** Memory-safe, zero-GC native x64 binary built with [`eframe` / `egui`](https://github.com/emilk/egui), LTO-optimized (`opt-level = 3`, `strip = true`), and custom Windows 11 DWM Mica/Acrylic chrome (`Segoe UI` + `Segoe Fluent Icons`).
+- **Core Application — Rust (`edition 2021`, ~94% of codebase):** Memory-safe, zero-GC native x64 binary built with [`eframe` / `egui`](https://github.com/emilk/egui), LTO-optimized (`opt-level = 3`, `strip = true`), and custom Windows 11 DWM Mica/Acrylic chrome (`Segoe UI` + `Segoe Fluent Icons`).
 - **PDF Rendering & Editing Engine — Chromium PDFium (`pdfium-render`):** High-DPI async rendering, vector text extraction, clickable internal/external links, atomic annotation persistence, and live PDF page organization (reorder, rotate, delete, insert vector note pages, merge).
 - **Native Windows 11 OS Integrations (`windows` & `windows-sys`):**
   - `WM_POINTER` / Windows Ink API for **XP-Pen** pressure, tilt, barrel button, tail eraser, and palm rejection.
