@@ -1,44 +1,49 @@
-## PDF Reader v1.2.0 for Windows 11 (x64)
+## Rust PDF Reader v2.0.0 for Windows 11 (x64)
 
-Download **`PDF Reader Setup.exe`** below to install or upgrade on any **Windows 10 / Windows 11 (64-bit)** PC — 100% self-contained with no extra runtimes or admin privileges required.
-
----
-
-### What's New in v1.2.0
-
-- **Home UI Library & Fast Local Book Indexing**
-  - New Windows 11 Fluent **Home** dashboard (and 1-click **Home** button in the toolbar) showing recent & indexed PDF book cards with rendered cover previews, page counts, file sizes, last-read page, `Indexed` badges, search filtering, pinning, and cache management.
-  - On first open, PDF Reader indexes page dimensions, bookmarks, full-page text, cover thumbnail, and warm page rendering in the background (with a subtle bottom-left progress pill) and saves the compressed index & cache to RAM + disk.
-  - On the **2nd+ open**, large PDF books load, render, and `Ctrl+F` search almost instantaneously (automatically re-indexing if the PDF file changes).
-
-- **Resizable Contents / Pages / Security Side Pane + Editable Table of Contents**
-  - Drag the right edge of the **Contents / Bookmarks / Pages / Security** side pane to resize it smoothly (`220–560 px`, width remembered across sessions).
-  - Full **Add, Edit, Reorder, and Remove** support for Table of Contents / Bookmarks via the new inline toolbar and right-click menu (add top-level sections or sub-sections, edit titles & target page numbers, move up/down, or remove — persisted per PDF).
-
-- **Floating Quick-Tool Bar: Write on PDF + Keyboard Number Shortcuts (`1`–`9`)**
-  - Added **Write on PDF (`9`)** directly to the floating menu bar alongside **Select (`1`)**, **Highlighter 1 (`2`)**, **Highlighter 2 (`3`)**, **Pen 1 (`4`)**, **Pen 2 (`5`)**, **Eraser (`6`)**, **Rectangle (`7`)**, and **Arrow (`8`)**.
-  - Press **`1`–`9`** anytime while viewing/annotating to switch tools instantly — strictly guarded so number shortcuts **never** trigger while typing inside **Write on PDF**, Search, Page Jump, Sticky Notes, Forms, TOC editing, or any dialog.
-
-- **Resizable & Fully Editable Right-Click Context Menu**
-  - Drag the bottom-right corner grip on the right-click page menu to resize width & height live, or open **Edit, add or remove items...** to add/remove any built-in action or custom quick-text stamp and adjust text scale.
+Download **`Rust PDF Reader Setup.exe`** below to install or upgrade on any **Windows 10 / Windows 11 (64-bit)** PC — completely self-contained (~8 MB, zero extra runtimes or admin privileges required).
 
 ---
 
-### Reliability & Testing
-- All **13/13 Core PDFium integration tests** pass, including new automated coverage for `PdfLibraryIndexService` indexing, cold-start cached reopening, cover thumbnail caching, and indexed search acceleration.
+### What's New in v2.0.0 (Full Native Rust Rewrite + Major Feature Release)
+
+- **Rebuilt in Native Rust + Chromium PDFium (~8 MB Single-File Installer)**
+  - Ultra-fast live-file streaming directly from disk with zero background indexing bloat, native Windows 11 Fluent Mica/Acrylic styling, transparent custom app icon everywhere, and automatic Desktop & Start Menu shortcuts (pinnable to Start and Taskbar).
+- **Smooth, Non-Overlapping SDF Highlighter + Full Underline Tool (Text-Snap & Freehand)**
+  - Single-pass Signed Distance Field (SDF) rounded-pill & smooth-capsule highlight compositor eliminates sharp 90° edges and overlap double-darkening in both Light and Dark modes.
+  - **Locked Text-Snap:** Text-snapped highlights and underlines stick permanently to text lines and cannot be dislodged when dragging—dragging over highlighted text cleanly selects text instead.
+  - **Full Underline Support:** Added Text-Snap & Freehand Underlining to the toolbar, floating quick-bar (`3`), XP-Pen Radial Wheel, right-click menu, and the text-selection mini-bar (**Copy | Highlight | Underline | Read**).
+  - **Expanded 10-Color + Black & Custom Color Picker:** Change highlighter, underline, pen, shape, and text colors to **Yellow, Mint, Emerald Green, Red, Rose Pink, Sky Blue, Orange, Lavender, Teal, Black**, or any custom RGB color—plus right-click any annotation to recolor it.
+- **Enhanced Windows 11 Neural OCR (Works Across Scanned, Dark-Slide & Hybrid PDFs)**
+  - Automatically detects dark-background slides / Dark Mode bitmaps, inverts to black-on-white, applies percentile contrast stretching, scales to 1600–2000 px, handles rotated pages and hybrid watermarked PDFs, and runs immediately on visible pages so Text Selection, `Ctrl+C` Copy, Text-Snap Highlighting, Underlining, and Read Aloud work reliably on scanned books.
+- **Redesigned Aesthetic Home Library & Virtual PDF Folders**
+  - Clean two-pane Windows 11 gallery with a left **Virtual Folders** sidebar rail (*All PDFs*, *Pinned*, *Unfiled*, plus custom color-coded folders).
+  - Drag any PDF card onto a folder (or use the card folder menu) to organize your library without moving or touching your live PDF files on disk.
+- **12 Major Productivity & Power Features Added:**
+  - **Notes & Highlights Summary Panel:** 4th sidebar tab with type/color filters, click-to-jump, and one-click **Export Study Notes to Markdown (`.md`)**.
+  - **Two-Page Spread & Split-Screen Compare:** Book spread view + compare two open PDFs side-by-side inside one window.
+  - **Page Organizer:** Reorder, rotate, delete pages, insert **Blank / Lined / Grid** XP-Pen note pages, and merge another PDF directly in place.
+  - **XP-Pen Stylus Upgrade:** 1024-level pressure curve slider, handwriting stabilizer slider, palm rejection, tail/barrel eraser, and translucent **Radial Quick-Wheel** (`Q` or barrel button).
+  - **Hardware-Adaptive Pre-Rendering & LRU Cache:** Scales background page pre-rendering (`+1/-1` up to `+6/-3` pages) and texture cache size automatically based on your laptop's RAM.
+  - **Native Windows Print (`Ctrl+P`), Auto System Light/Dark Sync & Search All Open Tabs**.
+  - **Navigation History (`Alt+Left` / `Alt+Right` & mouse side buttons) + Clickable Internal/External PDF Links**.
+  - **Smart Margin Auto-Crop** (visually trims blank page margins while keeping annotations pixel-aligned).
+  - **Warm Sepia Eye-Care Theme** with adjustable warmth slider.
+  - **Reading Progress Bar, Color-Tagged Page Bookmarks (`Ctrl+D`) & Compact Study / Pomodoro Timer**.
+  - **Rich Text & Shape Styles** (Segoe UI / Serif / Mono fonts, Bold, Italic, Note Card fill; Dashed borders, Soft Fill & Opacity).
+  - **Session Restore, Crash-Safe Auto-Recovery, Tear-Off Multi-Window Tabs & Customizable `1`–`9` Shortcuts**.
 
 ---
 
 ### Screenshots
 
-**Home UI Library & Local Book Indexing**
-![PDF Reader Home Library](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/home-library.png)
+**Redesigned Home Library & Virtual Folders**
+![Rust PDF Reader Home Library](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/home-library.png)
 
-**Floating Quick-Annotation Bar (`1`–`9`) & Bottom-Right Zoom Bar**
-![PDF Reader Floating Bar](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/reader-floating-bar.png)
+**Dark Mode with Enhanced OCR Text-Snap Highlighting, Underlining & Selection Bar**
+![Rust PDF Reader Dark Mode OCR](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/dark-mode-reader.png)
 
-**Resizable Contents / Bookmarks / Pages / Security Side Pane**
-![PDF Reader Resizable Contents Sidebar](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/contents-sidebar.png)
+**XP-Pen Radial Quick-Wheel (`Q` or Stylus Barrel Button)**
+![Rust PDF Reader Radial Quick Wheel](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/xppen-radial-wheel.png)
 
-**Dark Mode & Hue-Preserving Page Inversion**
-![PDF Reader Dark Mode](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/dark-mode-reader.png)
+**Resizable & Customizable Windows 11 Context Menu**
+![Rust PDF Reader Context Menu](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/context-menu.png)

@@ -1,18 +1,14 @@
-# Build outputs & intermediate artifacts
-[Bb]in/
-[Oo]bj/
+# Rust & build outputs
+target/
 dist/
 release/
-AppPackages/
-BundleArtifacts/
+bin/
 
 # IDE & OS files
 .vs/
 .vscode/
 *.user
 *.suo
-*.userosscache
-*.sln.docstates
 Thumbs.db
 Desktop.ini
 .DS_Store

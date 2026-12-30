@@ -10,16 +10,102 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("PDF Reader Setup")]
-[assembly: AssemblyDescription("Installer for PDF Reader for Windows 11")]
-[assembly: AssemblyCompany("PDF Reader Contributors")]
-[assembly: AssemblyProduct("PDF Reader")]
-[assembly: AssemblyCopyright("Copyright (c) 2026 PDF Reader Contributors")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyTitle("Rust PDF Reader Setup")]
+[assembly: AssemblyDescription("Installer for Rust PDF Reader for Windows 11")]
+[assembly: AssemblyCompany("Rust PDF Reader Contributors")]
+[assembly: AssemblyProduct("Rust PDF Reader")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Rust PDF Reader Contributors")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace PdfReaderSetup
 {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    internal struct PropertyKey
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    internal struct PropVariant : IDisposable
+    {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr pointerValue;
+
+        public static PropVariant FromString(string value)
+        {
+            PropVariant pv = new PropVariant();
+            pv.vt = 31; // VT_LPWSTR
+            pv.pointerValue = Marshal.StringToCoTaskMemUni(value);
+            return pv;
+        }
+
+        public void Dispose()
+        {
+            if (vt == 31 && pointerValue != IntPtr.Zero)
+            {
+                Marshal.FreeCoTaskMem(pointerValue);
+                pointerValue = IntPtr.Zero;
+                vt = 0;
+            }
+        }
+    }
+
+    [ComImport]
+    [Guid("00021401-0000-0000-C000-000000000046")]
+    internal class ShellLinkCoClass { }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("000214F9-0000-0000-C000-000000000046")]
+    internal interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszFile, int cchMaxPath, IntPtr pfd, uint fFlags);
+        void GetIDList(out IntPtr ppidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszName, int cchMaxName);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszDir, int cchMaxPath);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszArgs, int cchMaxPath);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        void GetHotkey(out short pwHotkey);
+        void SetHotkey(short wHotkey);
+        void GetShowCmd(out int piShowCmd);
+        void SetShowCmd(int iShowCmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+        void Resolve(IntPtr hwnd, uint fFlags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("0000010b-0000-0000-C000-000000000046")]
+    internal interface IPersistFile
+    {
+        void GetClassID(out Guid pClassID);
+        [PreserveSig] int IsDirty();
+        void Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+        void Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+        void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+        void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+    }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+    internal interface IPropertyStore
+    {
+        void GetCount(out uint cProps);
+        void GetAt(uint iProp, out PropertyKey pkey);
+        void GetValue(ref PropertyKey key, out PropVariant pv);
+        void SetValue(ref PropertyKey key, ref PropVariant pv);
+        void Commit();
+    }
+
     internal static class NativeMethods
     {
         [DllImport("shell32.dll")]
@@ -28,42 +114,44 @@ namespace PdfReaderSetup
 
     internal static class InstallerEngine
     {
-        public const string AppName = "PDF Reader";
-        public const string AppVersion = "1.2.0";
-        public const string Publisher = "PDF Reader Contributors";
-        public const string ExeName = "PDF Reader.exe";
-        public const string UninstallerExeName = "Uninstall PDF Reader.exe";
-        public const string ProgId = "PdfReader.Document.1";
-        public const string UninstallRegSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PdfReader";
+        public const string AppName = "Rust PDF Reader";
+        public const string AppVersion = "2.0.0";
+        public const string AppUserModelId = "RustPdfReader.Windows11";
+        public const string Publisher = "Rust PDF Reader Contributors";
+        public const string ExeName = "Rust PDF Reader.exe";
+        public const string UninstallerExeName = "Uninstall Rust PDF Reader.exe";
+        public const string ProgId = "RustPdfReader.Document.1";
+        public const string UninstallRegSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustPdfReader";
 
         public static string GetDefaultInstallDir()
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(localAppData, @"Programs\PDF Reader");
+            return Path.Combine(localAppData, @"Programs\Rust PDF Reader");
         }
 
         public static void StopRunningAppInstances()
         {
-            try
+            string[] names = new string[] { "Rust PDF Reader", "PDF Reader", "PdfReader" };
+            int myPid = Process.GetCurrentProcess().Id;
+            for (int n = 0; n < names.Length; n++)
             {
-                Process[] procs = Process.GetProcessesByName("PDF Reader");
-                for (int i = 0; i < procs.Length; i++)
+                try
                 {
-                    try
+                    Process[] procs = Process.GetProcessesByName(names[n]);
+                    for (int i = 0; i < procs.Length; i++)
                     {
-                        if (procs[i].Id != Process.GetCurrentProcess().Id)
+                        try
                         {
-                            procs[i].Kill();
-                            procs[i].WaitForExit(4000);
+                            if (procs[i].Id != myPid)
+                            {
+                                procs[i].Kill();
+                                procs[i].WaitForExit(4000);
+                            }
                         }
-                    }
-                    catch
-                    {
+                        catch { }
                     }
                 }
-            }
-            catch
-            {
+                catch { }
             }
         }
 
@@ -134,6 +222,38 @@ namespace PdfReaderSetup
                 Directory.CreateDirectory(parent);
             }
 
+            try
+            {
+                IShellLinkW link = (IShellLinkW)new ShellLinkCoClass();
+                link.SetPath(targetExe);
+                link.SetWorkingDirectory(workingDir);
+                link.SetIconLocation(iconPath, 0);
+                link.SetDescription(description);
+
+                // Stamp System.AppUserModel.ID so Windows 11 pins PDF Reader cleanly to Start & Taskbar!
+                IPropertyStore propStore = (IPropertyStore)link;
+                PropertyKey appIdKey = new PropertyKey
+                {
+                    fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),
+                    pid = 5
+                };
+                using (PropVariant pv = PropVariant.FromString(AppUserModelId))
+                {
+                    PropVariant pvCopy = pv;
+                    propStore.SetValue(ref appIdKey, ref pvCopy);
+                    propStore.Commit();
+                }
+
+                IPersistFile persistFile = (IPersistFile)link;
+                persistFile.Save(shortcutPath, true);
+                Marshal.ReleaseComObject(link);
+                return;
+            }
+            catch
+            {
+                // Fallback to WScript.Shell if COM IShellLinkW fails
+            }
+
             Type shellType = Type.GetTypeFromProgID("WScript.Shell");
             if (shellType == null)
             {
@@ -165,11 +285,15 @@ namespace PdfReaderSetup
                 icoPath = exePath;
             }
 
+            // Clean up legacy "PDF Reader" shortcuts from earlier installs so there are no duplicates
+            TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PDF Reader.lnk"));
+            TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "PDF Reader.lnk"));
+
             if (createStartMenuShortcut)
             {
                 string startMenuLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                    "PDF Reader.lnk");
+                    "Rust PDF Reader.lnk");
                 CreateShortcut(startMenuLnk, exePath, installDir, icoPath, AppName);
             }
 
@@ -177,23 +301,23 @@ namespace PdfReaderSetup
             {
                 string desktopLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                    "PDF Reader.lnk");
+                    "Rust PDF Reader.lnk");
                 CreateShortcut(desktopLnk, exePath, installDir, icoPath, AppName);
             }
 
             if (registerPdfAssociation)
             {
-                using (RegistryKey capKey = Registry.CurrentUser.CreateSubKey(@"Software\PDF Reader\Capabilities"))
+                using (RegistryKey capKey = Registry.CurrentUser.CreateSubKey(@"Software\Rust PDF Reader\Capabilities"))
                 {
                     if (capKey != null)
                     {
                         capKey.SetValue("ApplicationName", AppName, RegistryValueKind.String);
-                        capKey.SetValue("ApplicationDescription", "Native Windows 11 PDF Reader with annotations, interactive forms, digital signatures, and Read Aloud.", RegistryValueKind.String);
+                        capKey.SetValue("ApplicationDescription", "Native Windows 11 Rust PDF Reader with XP-Pen stylus, OCR, Read Aloud, smooth highlighting, and live file viewing.", RegistryValueKind.String);
                         capKey.SetValue("ApplicationIcon", "\"" + icoPath + "\",0", RegistryValueKind.String);
                     }
                 }
 
-                using (RegistryKey faKey = Registry.CurrentUser.CreateSubKey(@"Software\PDF Reader\Capabilities\FileAssociations"))
+                using (RegistryKey faKey = Registry.CurrentUser.CreateSubKey(@"Software\Rust PDF Reader\Capabilities\FileAssociations"))
                 {
                     if (faKey != null)
                     {
@@ -205,7 +329,7 @@ namespace PdfReaderSetup
                 {
                     if (regApps != null)
                     {
-                        regApps.SetValue(AppName, @"Software\PDF Reader\Capabilities", RegistryValueKind.String);
+                        regApps.SetValue(AppName, @"Software\Rust PDF Reader\Capabilities", RegistryValueKind.String);
                     }
                 }
 
@@ -251,7 +375,7 @@ namespace PdfReaderSetup
                     }
                 }
 
-                using (RegistryKey appClass = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\PDF Reader.exe"))
+                using (RegistryKey appClass = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust PDF Reader.exe"))
                 {
                     if (appClass != null)
                     {
@@ -259,7 +383,7 @@ namespace PdfReaderSetup
                     }
                 }
 
-                using (RegistryKey appClassIcon = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\PDF Reader.exe\DefaultIcon"))
+                using (RegistryKey appClassIcon = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust PDF Reader.exe\DefaultIcon"))
                 {
                     if (appClassIcon != null)
                     {
@@ -267,7 +391,7 @@ namespace PdfReaderSetup
                     }
                 }
 
-                using (RegistryKey appSupported = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\PDF Reader.exe\SupportedTypes"))
+                using (RegistryKey appSupported = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust PDF Reader.exe\SupportedTypes"))
                 {
                     if (appSupported != null)
                     {
@@ -275,7 +399,7 @@ namespace PdfReaderSetup
                     }
                 }
 
-                using (RegistryKey appCmd = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\PDF Reader.exe\shell\open\command"))
+                using (RegistryKey appCmd = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust PDF Reader.exe\shell\open\command"))
                 {
                     if (appCmd != null)
                     {
@@ -284,7 +408,7 @@ namespace PdfReaderSetup
                 }
             }
 
-            using (RegistryKey appPaths = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\PDF Reader.exe"))
+            using (RegistryKey appPaths = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\Rust PDF Reader.exe"))
             {
                 if (appPaths != null)
                 {
@@ -378,14 +502,16 @@ namespace PdfReaderSetup
             StopRunningAppInstances();
 
             // Remove shortcuts
+            TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Rust PDF Reader.lnk"));
+            TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Rust PDF Reader.lnk"));
             TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PDF Reader.lnk"));
             TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "PDF Reader.lnk"));
 
             // Remove HKCU registrations
-            TryDeleteSubKeyTree(@"Software\PDF Reader");
+            TryDeleteSubKeyTree(@"Software\Rust PDF Reader");
             TryDeleteSubKeyTree(@"Software\Classes\" + ProgId);
-            TryDeleteSubKeyTree(@"Software\Classes\Applications\PDF Reader.exe");
-            TryDeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\App Paths\PDF Reader.exe");
+            TryDeleteSubKeyTree(@"Software\Classes\Applications\Rust PDF Reader.exe");
+            TryDeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\App Paths\Rust PDF Reader.exe");
             TryDeleteSubKeyTree(UninstallRegSubKey);
 
             try
@@ -537,7 +663,7 @@ namespace PdfReaderSetup
             headerPanel.Controls.Add(logoBox);
 
             Label titleLabel = new Label();
-            titleLabel.Text = "Install PDF Reader";
+            titleLabel.Text = "Install Rust PDF Reader";
             titleLabel.Font = new Font("Segoe UI Semibold", 15F, FontStyle.Bold);
             titleLabel.ForeColor = Color.FromArgb(24, 24, 27);
             titleLabel.AutoSize = true;
@@ -545,7 +671,7 @@ namespace PdfReaderSetup
             headerPanel.Controls.Add(titleLabel);
 
             Label subLabel = new Label();
-            subLabel.Text = "Version " + InstallerEngine.AppVersion + " (64-bit)  ·  Fast, native Windows 11 PDF viewer & editor";
+            subLabel.Text = "Version " + InstallerEngine.AppVersion + " (64-bit)  ·  Rust + PDFium · XP-Pen Stylus & Touch";
             subLabel.Font = new Font("Segoe UI", 9.25F, FontStyle.Regular);
             subLabel.ForeColor = Color.FromArgb(95, 99, 104);
             subLabel.AutoSize = true;
@@ -591,7 +717,7 @@ namespace PdfReaderSetup
             Controls.Add(_desktopCheck);
 
             _startMenuCheck = new CheckBox();
-            _startMenuCheck.Text = "Create a Start Menu shortcut";
+            _startMenuCheck.Text = "Create a Windows Start Menu shortcut (pin to Start / Taskbar)";
             _startMenuCheck.Checked = true;
             _startMenuCheck.AutoSize = true;
             _startMenuCheck.Location = new Point(28, 204);
@@ -605,14 +731,14 @@ namespace PdfReaderSetup
             Controls.Add(_openWithCheck);
 
             _launchCheck = new CheckBox();
-            _launchCheck.Text = "Launch PDF Reader when setup finishes";
+            _launchCheck.Text = "Launch Rust PDF Reader when setup finishes";
             _launchCheck.Checked = true;
             _launchCheck.AutoSize = true;
             _launchCheck.Location = new Point(28, 260);
             Controls.Add(_launchCheck);
 
             _statusLabel = new Label();
-            _statusLabel.Text = "Ready to install self-contained PDF Reader (no additional runtimes required).";
+            _statusLabel.Text = "Ready to install self-contained Rust PDF Reader (no additional runtimes required).";
             _statusLabel.ForeColor = Color.FromArgb(80, 84, 90);
             _statusLabel.AutoEllipsis = true;
             _statusLabel.Location = new Point(26, 302);
@@ -642,7 +768,7 @@ namespace PdfReaderSetup
             _installButton = new Button();
             _installButton.Text = "Install";
             _installButton.Font = new Font("Segoe UI Semibold", 9.5F, FontStyle.Bold);
-            _installButton.BackColor = Color.FromArgb(0, 103, 192);
+            _installButton.BackColor = Color.FromArgb(0, 107, 118);
             _installButton.ForeColor = Color.White;
             _installButton.FlatStyle = FlatStyle.Flat;
             _installButton.FlatAppearance.BorderSize = 0;

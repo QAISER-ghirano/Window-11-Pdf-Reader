@@ -1,59 +1,66 @@
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "2.0.0",
     [string]$OutputDir = (Join-Path $PSScriptRoot "..\release")
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$appProj = Join-Path $repoRoot "src\PdfReader.App\PdfReader.App.csproj"
-$icoPath = Join-Path $repoRoot "src\PdfReader.App\Assets\AppIcon.ico"
-$logoPngPath = Join-Path $repoRoot "src\PdfReader.App\Assets\Square150x150Logo.png"
+$icoPath = Join-Path $repoRoot "assets\AppIcon.ico"
+$logoPngPath = Join-Path $repoRoot "assets\Square150x150Logo.png"
+$pdfiumDll = Join-Path $repoRoot "bin\pdfium.dll"
 $setupCs = Join-Path $repoRoot "installer\SetupProgram.cs"
 $setupManifest = Join-Path $repoRoot "installer\setup.manifest"
 
-$userDotnet = Join-Path $env:USERPROFILE ".dotnet"
-if (Test-Path (Join-Path $userDotnet "sdk")) {
-    $env:PATH = "$userDotnet;$env:PATH"
-    $env:DOTNET_ROOT = $userDotnet
-}
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 
 $cscPath = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $cscPath)) {
     throw "Windows .NET Framework C# compiler was not found at '$cscPath'."
 }
 
-$stagingRoot = Join-Path $repoRoot "obj\installer-staging"
+$stagingRoot = Join-Path $repoRoot "target\installer-staging"
 $payloadDir = Join-Path $stagingRoot "payload"
 $payloadZip = Join-Path $stagingRoot "payload.zip"
 
 if (Test-Path $stagingRoot) {
     Remove-Item $stagingRoot -Recurse -Force
 }
-New-Item -ItemType Directory -Force -Path $payloadDir | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $payloadDir "Assets") | Out-Null
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
-Write-Host "[1/4] Publishing 100% self-contained win-x64 PDF Reader (includes .NET 9 + Windows App SDK + PDFium)..."
-& dotnet publish $appProj `
-    -c Release `
-    -p:Platform=x64 `
-    -r win-x64 `
-    --self-contained true `
-    -p:WindowsPackageType=None `
-    -p:WindowsAppSDKSelfContained=true `
-    -p:DebugType=None `
-    -p:DebugSymbols=false `
-    -o $payloadDir
-
-if ($LASTEXITCODE -ne 0) {
-    throw "dotnet publish failed with exit code $LASTEXITCODE."
+Write-Host "[1/4] Building optimized Rust PDF Reader (x64)..."
+Push-Location $repoRoot
+try {
+    & cargo build --release
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build --release failed with exit code $LASTEXITCODE."
+    }
+} finally {
+    Pop-Location
 }
 
-# Remove any stray .pdb files from native/SDK packages to keep installer compact
-Get-ChildItem $payloadDir -Recurse -Filter "*.pdb" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+$builtExe = Join-Path $repoRoot "target\release\PdfReader.exe"
+if (-not (Test-Path $builtExe)) {
+    throw "Built executable not found at '$builtExe'."
+}
+if (-not (Test-Path $pdfiumDll)) {
+    throw "pdfium.dll not found at '$pdfiumDll'."
+}
 
-Write-Host "[2/4] Compiling standalone Uninstaller (Uninstall PDF Reader.exe)..."
-$uninstallerOut = Join-Path $payloadDir "Uninstall PDF Reader.exe"
+# Stage clean self-contained Rust payload
+Copy-Item -Force $builtExe (Join-Path $payloadDir "Rust PDF Reader.exe")
+Copy-Item -Force $pdfiumDll (Join-Path $payloadDir "pdfium.dll")
+Copy-Item -Force $icoPath (Join-Path $payloadDir "Assets\AppIcon.ico")
+
+# Also keep dist\ in sync
+$distDir = Join-Path $repoRoot "dist"
+New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+Copy-Item -Force $builtExe (Join-Path $distDir "Rust PDF Reader.exe")
+Copy-Item -Force $pdfiumDll (Join-Path $distDir "pdfium.dll")
+
+Write-Host "[2/4] Compiling standalone Uninstaller (Uninstall Rust PDF Reader.exe)..."
+$uninstallerOut = Join-Path $payloadDir "Uninstall Rust PDF Reader.exe"
 & $cscPath `
     /nologo `
     /optimize+ `
@@ -72,10 +79,10 @@ $uninstallerOut = Join-Path $payloadDir "Uninstall PDF Reader.exe"
     $setupCs
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Failed to compile Uninstall PDF Reader.exe."
+    throw "Failed to compile Uninstall Rust PDF Reader.exe."
 }
 
-Write-Host "[3/4] Compressing application payload..."
+Write-Host "[3/4] Compressing Rust PDF Reader payload..."
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory(
     $payloadDir,
@@ -86,9 +93,9 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zipMb = [math]::Round((Get-Item $payloadZip).Length / 1MB, 2)
 Write-Host "      Compressed payload size: $zipMb MB"
 
-Write-Host "[4/4] Compiling single-file graphical installer (PDF Reader Setup.exe)..."
+Write-Host "[4/4] Compiling single-file graphical installer (Rust PDF Reader Setup.exe)..."
 $resolvedOutputDir = (Resolve-Path $OutputDir).Path
-$setupExePath = Join-Path $resolvedOutputDir "PDF Reader Setup.exe"
+$setupExePath = Join-Path $resolvedOutputDir "Rust PDF Reader Setup.exe"
 
 & $cscPath `
     /nologo `
@@ -109,18 +116,17 @@ $setupExePath = Join-Path $resolvedOutputDir "PDF Reader Setup.exe"
     $setupCs
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Failed to compile PDF Reader Setup.exe."
+    throw "Failed to compile Rust PDF Reader Setup.exe."
 }
 
 $hash = (Get-FileHash -Path $setupExePath -Algorithm SHA256).Hash.ToLowerInvariant()
 $shaFile = "$setupExePath.sha256"
-Set-Content -Path $shaFile -Value "$hash  PDF Reader Setup.exe" -Encoding ASCII
+Set-Content -Path $shaFile -Value "$hash  Rust PDF Reader Setup.exe" -Encoding ASCII
 
-# Clean temporary staging directory
 Remove-Item $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
 
 $finalSizeMb = [math]::Round((Get-Item $setupExePath).Length / 1MB, 2)
 Write-Host ""
-Write-Host "SUCCESS! Distributable installer created:"
+Write-Host "SUCCESS! Distributable Windows 11 installer created:"
 Write-Host "  Installer : $setupExePath ($finalSizeMb MB)"
 Write-Host "  SHA-256   : $hash"

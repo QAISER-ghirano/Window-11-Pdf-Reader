@@ -1,70 +1,77 @@
-# PDF Reader for Windows 11
+# Rust PDF Reader for Windows 11
 
-A fast, native **Windows 11 Fluent Design** desktop PDF viewer and editor built with **C#**, **.NET 9**, **WinUI 3 (Windows App SDK)**, and **PDFium** — designed for Microsoft Edge PDF Reader parity in a lightweight, standalone desktop app.
+A fast, lightweight, native **Windows 11 Fluent Design** PDF reader and annotator built in **Rust** with **Chromium PDFium**, **Windows 11 Neural OCR**, **XP-Pen / Windows Ink Stylus support**, **Touchscreen gestures**, and **live-file streaming** — packaged into a single ~8 MB installer with zero extra runtime dependencies.
 
 ---
 
 ## Screenshots
 
-### Home UI Library & Automatic Book Indexing
-*Recent & indexed PDF cards with cover previews, library search, pinning, and local cache management for instant reopening of large books.*
+### Redesigned Aesthetic Home Library & Virtual Folders
+*Organize your opened PDFs into color-coded Virtual Folders (drag-and-drop cards onto folders without moving your live files on disk), complete with reading progress bars and instant search.*
 
-![PDF Reader Home Library](docs/screenshots/home-library.png)
+![Rust PDF Reader Home Library](docs/screenshots/home-library.png)
 
-### Reader with Floating Quick-Annotation Bar (`1`–`9`) & Zoom Controls
-*Draggable Acrylic floating bar with Select (`1`), 2 Highlighters (`2`–`3`), 2 Pens (`4`–`5`), Eraser (`6`), Rectangle (`7`), Arrow (`8`), Write on PDF (`9`), live indexing status pill, and bottom-right floating zoom bar.*
+### Dark Mode, Enhanced OCR, Smooth Non-Overlapping Highlighter & Underline
+*Silky rounded SDF highlights (zero overlap mud!), locked text-snap highlighting & underlining, floating `Copy | Highlight | Underline | Read` bar, reading progress bar, 4-tab sidebar (`Contents | Pages | Notes | Info`), and customizable `1`–`9` floating bar.*
 
-![PDF Reader Floating Quick-Annotation Bar](docs/screenshots/reader-floating-bar.png)
+![Rust PDF Reader Dark Mode OCR](docs/screenshots/dark-mode-reader.png)
 
-### Resizable Contents / Bookmarks / Pages / Security Side Pane
-*Drag the divider edge to resize the panel and add, edit, reorder, or remove Table of Contents entries directly.*
+### XP-Pen Stylus & Radial Quick-Wheel (`Q` or Barrel Button)
+*1024-level Windows Ink pressure sensitivity, custom pressure curve & stabilizer sliders, hardware palm rejection, and a translucent Radial Quick-Wheel right at your pen tip.*
 
-![PDF Reader Resizable Editable Contents Sidebar](docs/screenshots/contents-sidebar.png)
+![Rust PDF Reader Radial Quick Wheel](docs/screenshots/xppen-radial-wheel.png)
 
-### Windows 11 Dark Mode & Dark Mode Page Inversion
-*Native Fluent Dark Theme paired with hue-preserving page inversion for comfortable night reading.*
+### Native Windows 11 Resizable & Editable Context Menu
+*Context-aware Copy / Highlight / Underline / Read / Recolor / Delete actions, custom quick-text stamps, keyboard shortcut badges, and live corner drag-to-resize.*
 
-![PDF Reader Dark Mode Page Inversion](docs/screenshots/dark-mode-reader.png)
+![Rust PDF Reader Context Menu](docs/screenshots/context-menu.png)
 
 ---
 
 ## Download & Install
 
-To install on any **Windows 10 / Windows 11 (64-bit)** PC — **no .NET or Windows App Runtime prerequisites required**:
+To install on any **Windows 10 / Windows 11 (64-bit)** PC — **zero prerequisites or admin rights required**:
 
-1. Download **`PDF Reader Setup.exe`** from the [**GitHub Releases**](../../releases) page (or build it locally with `.\scripts\Build-Installer.ps1`).
-2. Run **`PDF Reader Setup.exe`**.
-3. Choose your destination folder and shortcuts, then click **Install**.
-   - Installs per-user (no administrator UAC prompt required).
-   - Registers **PDF Reader** in Windows **Open with**, **Default apps** for `.pdf` files, **Start Menu**, **Desktop**, and **Settings → Apps → Installed apps** (with clean 1-click uninstallation).
+1. Download **`Rust PDF Reader Setup.exe`** from the [**GitHub Releases**](../../releases) page.
+2. Run **`Rust PDF Reader Setup.exe`** and click **Install**.
+   - Installs per-user into `%LOCALAPPDATA%\Programs\Rust PDF Reader`.
+   - Creates **Desktop** and **Start Menu** shortcuts (pinnable to Start and Taskbar via `RustPdfReader.Windows11` AppUserModelID).
+   - Registers **Rust PDF Reader** in Windows **Open with**, **Default apps** for `.pdf` files, and **Settings → Apps → Installed apps** with a clean 1-click uninstaller.
 
-Silent install / uninstall options:
+Silent install / uninstall commands:
 ```powershell
 # Silent install
-.\"PDF Reader Setup.exe" --silent
+.\"Rust PDF Reader Setup.exe" --silent
 
 # Silent uninstall
-"$env:LOCALAPPDATA\Programs\PDF Reader\Uninstall PDF Reader.exe" --silent
+"$env:LOCALAPPDATA\Programs\Rust PDF Reader\Uninstall Rust PDF Reader.exe" --silent
 ```
 
 ---
 
-## Features
+## Key Features
 
-- **Windows 11 Fluent UI:** `MicaBackdrop` window chrome, multi-tab `TabView` (`Ctrl+T` / `Ctrl+W`, horizontal tab reordering, right-click move to new window), `DesktopAcrylicBackdrop` transient flyouts, **bottom-right floating zoom bar**, **draggable floating quick-annotation bar**, Light/Dark/System themes, and **Dark Mode Page Inversion**.
-- **Fluid Document Viewing:** Asynchronous high-DPI PDFium rendering with LRU page caching, Single Page, Two-Page, and Two-Page with Separate Cover layouts, Fit to Width / Fit to Page / Custom Zoom (`Ctrl + Wheel` & pinch-to-zoom), 90° rotation (optional persistence on save), and distraction-free **Full Screen** (`Ctrl+F11` / `F11` / `Esc`).
-- **Home UI Library & Instant Book Indexing:** New Windows 11 Fluent **Home** dashboard with recent/indexed PDF cards, rendered cover thumbnails, library search, pin/remove actions, and cache management. Opened PDFs are automatically indexed in the background (page layout, bookmarks, full-text search index, cover preview, and warm page cache) in RAM & compressed local cache so large PDF books reopen and `Ctrl+F` search almost instantaneously.
-- **Navigation, Editable Contents & Search:** **Drag-to-resize Contents / Pages / Security side pane** (`220–560 px`, width remembered), **editable Table of Contents / Bookmarks** (add sections & sub-sections, edit titles & target pages, reorder, remove, persisted per PDF), lazy-loaded page thumbnails, direct page jump, floating `Ctrl+F` full-text search with indexed pre-filtering, and `F7` Caret Browsing.
-- **Rich Annotations, Shapes & Images:**
-  - **Floating Quick-Tool Bar (`1`–`9` Shortcuts):** Draggable bottom-center Acrylic pill with **Select (`1`)**, **2 Highlighters (`2`–`3`)**, **2 Pens (`4`–`5`)**, **Eraser (`6`)**, **Rectangle (`7`)**, **Arrow (`8`)**, and **Write on PDF (`9`)** — automatically disabled while typing in any text box or dialog so shortcuts never interfere with writing.
-  - **Multiple Pen & Highlighter Presets:** 3 customizable pen presets, 3 highlighter presets (text-snap & freehand marker), and expanded 8–10 color palettes.
-  - **Movable & Resizable Shapes:** Draw **Rectangles/Squares**, **Circles/Ovals**, and **Arrows** (hold `Shift` to constrain/snap 45°), then drag to move, resize, or adjust arrow endpoints — even after saving.
-  - **Clipboard Image Copy & Paste:** Paste screenshots or images directly onto any page via **`Ctrl+V`**, toolbar button, or right-click menu; move, resize (aspect-ratio preserved), delete, and save cleanly into standard PDFs.
-  - **Clean Write-on-PDF Tool:** Borderless typography with auto-growing text height and a sleek floating mini formatting pill (`A-` / `A+`, 4 quick colors, move grip, delete).
-  - **Editable & Deletable Saved Annotations:** Erase or edit previously saved highlights, ink, shapes, text boxes, and images live and permanently save removals (`Ctrl+S` / `Ctrl+Shift+S`), with full **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`).
-  - **Resizable & Editable Right-Click Context Menu:** Drag the bottom-right corner grip to resize live, or open **Edit, add or remove items...** to add/remove built-in actions, custom quick-text stamps, rename labels, reorder, and adjust text scale.
-- **Forms, Security & Printing:** Interactive **AcroForm** filling (text boxes, password fields, checkboxes, radio buttons, dropdowns, list boxes), encrypted PDF password prompts & permission enforcement, cryptographic **CMS / PKCS#7 Digital Signature** verification, and native Windows 11 printing (`Ctrl+P`).
-- **Read Aloud (TTS) & Accessibility:** Integrated `Windows.Media.SpeechSynthesis` playback bar with natural/system voices, `0.5x–2.5x` speed control, synchronized word & sentence highlighting, and UI Automation screen-reader support.
+### Reading, Navigation & Themes
+- **Live-File Streaming & Hardware-Adaptive Pre-Rendering:** Opens 350 MB+ textbooks directly from disk with zero indexing bloat, monitors live changes (`F5` / auto-reload), and detects your laptop's RAM (`GlobalMemoryStatusEx`) to scale background page pre-rendering (`+1/-1` to `+6/-3` pages) and LRU texture caching automatically.
+- **Two-Page Spread & Split-Screen Compare:** Toggle side-by-side book view or pin two open PDF tabs side-by-side inside one window.
+- **Smart Margin Auto-Crop:** Visually trim excess white page borders while keeping all annotations, text selection, and links pixel-aligned.
+- **Reading Themes:** **Auto (Windows 11 Sync)**, **Light**, **Warm Sepia (Eye-Care)** with warmth slider, and **Dark Mode** with hue-preserving page inversion.
+- **Navigation History & Clickable Links:** Click internal TOC/footnote jumps and external URLs directly, then jump back/forward via toolbar buttons, `Alt+Left` / `Alt+Right`, or mouse side buttons.
+- **Reading Progress Bar, Color Bookmarks & Study Timer:** Subtle top progress indicator, `Ctrl+D` color-tagged bookmarks, and an optional compact 25m/50m/15m Pomodoro timer.
+
+### Annotations, OCR, Underlining & XP-Pen Stylus
+- **Smooth SDF Highlighter (Zero Overlap Mud):** Single-pass anti-aliased rounded-pill & smooth-capsule blending with 10 colors (including **Red, Green & Black**) + custom RGB picker.
+- **Text-Snap & Freehand Underline:** Hugs text baselines cleanly (locked to text so dragging selects text instead of moving annotations) or draws smooth freehand underlines (`Shift` for straight horizontal lines).
+- **Enhanced Windows 11 Neural OCR:** Automatically recognizes text on scanned textbooks, dark-background lecture slides, rotated pages, and hybrid watermarked PDFs—powering Text Selection, `Ctrl+C` Copy, Text-Snap Highlight/Underline, and Windows SAPI 5 **Read Aloud**.
+- **XP-Pen / Windows Ink Support:** Pressure-sensitive tapered ink, configurable pressure feel curve & stabilizer sliders, hardware palm rejection, tail/barrel eraser, hover nib ring, and **Radial Quick-Wheel** (`Q` or barrel button).
+- **Rich Text, Rich Shapes & Clipboard Images (`Ctrl+V`):** Font family (**Segoe UI / Serif / Mono**), Bold, Italic, Note Card fill; Dashed borders, Soft Fill & Opacity for Rectangle/Circle/Arrow; paste screenshots/images directly with `Ctrl+V`.
+- **Permanent Editable Saves:** Erase or recolor both new and previously saved PDF annotations and save atomically (`Ctrl+S` / `Ctrl+Shift+S`), backed by full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`).
+
+### Organization, Utilities & Multi-Window
+- **Virtual Library Folders on Home:** Group books into color-coded folders via drag-and-drop without touching files on disk.
+- **Notes Summary & Markdown Export:** Filter every highlight, underline, and note by type or color, click to jump, or export to `.md`.
+- **Page Organizer:** Reorder, rotate, delete pages, insert **Blank / Lined / Grid** XP-Pen note pages, and merge PDFs directly in place.
+- **Native Print (`Ctrl+P`), All-Tab Search (`Ctrl+F`), Session Restore, Crash-Safe Recovery, Tear-Off Multi-Window Tabs & Customizable `1`–`9` Shortcuts.**
 
 ---
 
@@ -72,40 +79,17 @@ Silent install / uninstall options:
 
 ### Prerequisites
 - Windows 10 (19041+) or Windows 11 (x64)
-- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) (`9.0.100` or newer)
+- [Rust stable toolchain](https://rustup.rs/) (MSVC target)
+- `bin\pdfium.dll` (download from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz))
 
-### Run Tests
+### Run Tests & Build Installer
 ```powershell
-dotnet test .\tests\PdfReader.Core.Tests\PdfReader.Core.Tests.csproj -p:Platform=x64
+# Run unit & integration tests
+cargo test
+
+# Build single-file distributable installer (release\Rust PDF Reader Setup.exe)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Installer.ps1 -Version 2.0.0
 ```
-
-### Build Single-File Distributable Installer (`PDF Reader Setup.exe`)
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Installer.ps1
-```
-This produces the standalone, zero-dependency graphical installer at:
-```text
-release\PDF Reader Setup.exe
-release\PDF Reader Setup.exe.sha256
-```
-
----
-
-## Publishing to GitHub
-
-1. Create a new repository on GitHub (for example, `pdf-reader-win11`).
-2. Push this project:
-   ```powershell
-   git init
-   git add .
-   git commit -m "Initial release of PDF Reader v1.0.0"
-   git branch -M main
-   git remote add origin https://github.com/QAISER-ghirano/Window-11-Pdf-Reader.git
-   git push -u origin main
-   ```
-3. To publish a release for friends & users:
-   - Either upload `release\PDF Reader Setup.exe` directly on GitHub under **Releases → Draft a new release**, **or**
-   - Push a version tag (`git tag v1.0.0; git push origin v1.0.0`) to trigger the included GitHub Actions workflow (`.github/workflows/release.yml`) which automatically builds, tests, packages, and publishes `PDF Reader Setup.exe` to GitHub Releases.
 
 ---
 
