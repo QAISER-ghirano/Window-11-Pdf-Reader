@@ -26,11 +26,14 @@ jobs:
       - name: Download PDFium x64 binary
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          New-Item -ItemType Directory -Force -Path bin, pdfium_tmp | Out-Null
           Invoke-WebRequest -Uri "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz" -OutFile "pdfium.tgz"
-          tar -xzf pdfium.tgz -C bin bin/pdfium.dll --strip-components=1
-          Remove-Item pdfium.tgz -Force
-          if (-not (Test-Path "bin/pdfium.dll")) { throw "Failed to extract bin/pdfium.dll" }
+          tar -xzf pdfium.tgz -C pdfium_tmp
+          $dll = Get-ChildItem pdfium_tmp -Recurse -Filter "pdfium.dll" | Select-Object -First 1
+          if (-not $dll) { throw "pdfium.dll not found inside pdfium-win-x64.tgz" }
+          Copy-Item -Force $dll.FullName "bin/pdfium.dll"
+          Remove-Item pdfium.tgz, pdfium_tmp -Recurse -Force
+          Write-Host "Extracted bin/pdfium.dll ($((Get-Item bin/pdfium.dll).Length) bytes)"
 
       - name: Run Rust Unit & Integration Tests
         shell: pwsh

@@ -232,6 +232,16 @@ fn create_best_ocr_engine() -> Option<windows::Media::Ocr::OcrEngine> {
     None
 }
 
+#[cfg(all(test, windows))]
+pub fn has_ocr_engine() -> bool {
+    create_best_ocr_engine().is_some()
+}
+
+#[cfg(all(test, not(windows)))]
+pub fn has_ocr_engine() -> bool {
+    false
+}
+
 #[cfg(windows)]
 pub fn run_win11_ocr(req: &OcrRequest) -> Vec<CharBox> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};

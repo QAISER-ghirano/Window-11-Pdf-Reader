@@ -4816,7 +4816,7 @@ mod tests {
 
         // 7. Enhanced Windows 11 Neural OCR on BOTH Light AND Dark-Background inverted page!
         #[cfg(windows)]
-        {
+        if crate::win_ocr_tts::has_ocr_engine() {
             let mut doc = pdfium.load_pdf_from_file(&pdf_path, None).unwrap();
             let dark_bmp = render_open_doc_page(&mut doc, 0, 1200, 0, true, &[], &[]).unwrap();
             let ocr_chars = crate::win_ocr_tts::run_win11_ocr(&crate::win_ocr_tts::OcrRequest {
