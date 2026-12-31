@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod features;
+mod gpu_shader;
 mod library;
 mod models;
+mod ocr_cache;
 mod pdf_engine;
 mod pdf_worker;
 mod ui_extras;
@@ -13,11 +16,13 @@ mod win11_style;
 mod win_clipboard;
 mod win_ocr_tts;
 mod win_pen;
+mod win_stability;
 mod win_system;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use egui::{
@@ -26,45 +31,66 @@ use egui::{
 };
 use lru::LruCache;
 
+use crate::features::{
+    clean_lookup_word, draw_define_popover, draw_signature_pad_window, launch_downloaded_installer,
+    DefinePopoverState, DefineWorker, SignatureAction, SignaturePadState, UpdateStatus,
+    UpdateWorker,
+};
+use crate::gpu_shader::{
+    build_wgpu_configuration, paint_gpu_pdf_rect, sample_ambient_cover_hue, GpuHlKey, GpuTexKey,
+    PdfGpuRenderer, SharedGpuRenderer,
+};
 use crate::library::{
     file_fingerprint, LibraryStore, RecoverySnapshot, SessionState, SessionTabState,
 };
 use crate::models::{
     meaningful_char_count, merge_native_and_ocr_chars, native_text_vertical_coverage, Annotation,
     AnnotationKind, AppPrefs, AppTheme, BookmarkEntry, CharBox, ContextAction, ContextMenuConfig,
-    DragHandle, HighlighterMode, LinkDest, PageLink, PdfPt, PdfRect, Rgba, TextFontFamily,
+    DigitalSignatureSummary, DragHandle, FormFieldInfo, HighlighterMode, LinkDest, MicaBackdrop,
+    PageLink, PalettePreset, PdfPt, PdfRect, Rgba, SearchOptions, SpringValue, TextFontFamily,
     ThemeMode, Tool, ZoomFitMode,
 };
+use crate::ocr_cache::OcrDiskCache;
 use crate::pdf_engine::{
     write_welcome_guide_pdf, MultiplyHighlight, PageOrganizerOp, PageTintMode, PdfSecurityInfo,
     SearchHit,
 };
-use crate::pdf_worker::{PageRenderKey, PdfWorker, WorkerCmd, WorkerReply};
+use crate::pdf_worker::{PageRenderKey, PdfWorker, TileRenderKey, WorkerCmd, WorkerReply};
 use crate::ui_extras::{
-    draw_shortcuts_editor_window, draw_study_timer_inline, format_notes_markdown, StudyTimer,
+    draw_command_palette, draw_diagnostics_window, draw_reading_ruler_overlay,
+    draw_shortcuts_editor_window, draw_study_timer_inline, draw_thumbnail_scrubber_scrollbar,
+    draw_update_banner, format_notes_markdown, CommandPaletteState, DiagnosticsAction,
+    PaletteAction, StudyTimer, ToolSwitchToast, UpdateBannerAction,
 };
 use crate::ui_home::{draw_home_ui, HomeAction, HomeUiState};
 use crate::ui_reader::{
-    draw_color_swatch_grid, draw_context_menu, draw_floating_annotation_bar,
-    draw_floating_zoom_bar, draw_inline_freetext_editor, draw_radial_quick_wheel,
-    draw_text_selection_pill, handle_page_pointer, paint_page_annotations, ActiveDrag,
-    ContextMenuState, LongPressTracker, RadialWheelState, ReaderEvent, TextSelection,
+    draw_color_swatch_grid, draw_context_menu, draw_expanded_sticky_notes,
+    draw_floating_annotation_bar, draw_floating_zoom_bar, draw_inline_freetext_editor,
+    draw_page_form_fields, draw_radial_quick_wheel, draw_text_selection_pill, handle_page_pointer,
+    paint_page_annotations, ActiveDrag, ContextMenuState, LongPressTracker, RadialWheelState,
+    ReaderEvent, TextSelection,
 };
 use crate::ui_sidebar::{draw_sidebar_panel, SidebarAction, SidebarTab, TocEditorState};
 use crate::undo::UndoStack;
 use crate::win11_style::{
-    apply_win11_dwm_chrome, apply_windows11_theme, commandbar_divider, extract_hwnd,
+    apply_win11_dwm_chrome, apply_windows11_theme_with_palette, commandbar_divider, extract_hwnd,
     fluent_acrylic_frame, handle_borderless_window_resize, icon_text, icons,
-    install_windows11_fonts, load_app_logo_texture, toolbar_chevron_btn, toolbar_icon_btn,
-    FluentPalette,
+    install_windows11_fonts, load_app_logo_texture, paint_book_spine_gutter,
+    paint_page_elevation_shadow, toolbar_chevron_btn, toolbar_icon_btn, FluentPalette,
 };
 use crate::win_clipboard::{copy_text_to_clipboard, read_clipboard_image};
 use crate::win_ocr_tts::{
-    build_speech_segments, OcrRequest, OcrWorker, ReadAloudEngine, SpeechSegment, TtsEvent,
+    build_speech_segments, list_available_ocr_languages, OcrRequest, OcrWorker, ReadAloudEngine,
+    SpeechSegment, TtsEvent,
 };
 use crate::win_pen::{
     install_windows_pen_hook, pen_snapshot, set_windows_app_user_model_id, take_ctrl_c_pressed,
     take_ctrl_v_pressed,
+};
+use crate::win_stability::{
+    bring_window_to_front, detect_windows_accent_color, init_stability_and_logging, log_info,
+    logs_dir, run_sandbox_probe_child, start_ipc_server, try_forward_to_existing_instance,
+    windows_animations_enabled, IpcOpenRequest, PowerStatus,
 };
 use crate::win_system::{
     detect_windows_light_theme, open_external_url, reveal_in_explorer, show_native_print_dialog,
@@ -74,19 +100,23 @@ use crate::win_system::{
 struct TabDoc {
     tab_id: u64,
     path: PathBuf,
+    file_hash: String,
     title: String,
     page_sizes: Vec<(f32, f32)>,
     security: PdfSecurityInfo,
+    signatures: Vec<DigitalSignatureSummary>,
     file_fingerprint: (u64, u64),
     last_disk_check: Instant,
     external_change_detected: bool,
     saved_cover: bool,
+    ambient_cover_hue: Option<[u8; 3]>,
     current_page: usize,
     page_jump_draft: String,
     scroll_to_page: Option<usize>,
     scroll_offset: Vec2,
     pending_scroll_offset: Option<Vec2>,
     zoom_percent: u32,
+    zoom_spring: SpringValue,
     fit_mode: ZoomFitMode,
     rotation_deg: u16,
     annotations: Vec<Annotation>,
@@ -103,6 +133,8 @@ struct TabDoc {
     page_textures: LruCache<PageRenderKey, TextureHandle>,
     fallback_textures: HashMap<usize, TextureHandle>,
     in_flight_renders: HashSet<PageRenderKey>,
+    in_flight_tiles: HashSet<TileRenderKey>,
+    in_flight_hl_masks: HashSet<(usize, u64)>,
     thumb_textures: HashMap<usize, TextureHandle>,
     in_flight_thumbs: HashSet<usize>,
     page_chars: HashMap<usize, Vec<CharBox>>,
@@ -111,6 +143,8 @@ struct TabDoc {
     ocr_completed: HashSet<usize>,
     page_links: HashMap<usize, Vec<PageLink>>,
     in_flight_links: HashSet<usize>,
+    page_forms: HashMap<usize, Vec<FormFieldInfo>>,
+    in_flight_forms: HashSet<usize>,
     page_crops: HashMap<usize, [f32; 4]>,
     nav_back: Vec<usize>,
     nav_forward: Vec<usize>,
@@ -121,6 +155,8 @@ struct TabDoc {
     search_query: String,
     search_hits: Vec<SearchHit>,
     search_cursor: usize,
+    search_gen: u64,
+    search_running: bool,
 }
 
 impl TabDoc {
@@ -205,22 +241,35 @@ struct PdfReaderApp {
     hwnd: isize,
     app_logo: TextureHandle,
     hw_profile: HardwareCacheProfile,
+    gpu_renderer: Option<SharedGpuRenderer>,
     worker: PdfWorker,
     ocr_worker: OcrWorker,
+    ocr_disk_cache: OcrDiskCache,
     read_aloud: ReadAloudEngine,
     read_aloud_state: ReadAloudState,
+    define_worker: DefineWorker,
+    define_popover: DefinePopoverState,
+    update_worker: UpdateWorker,
+    update_status: UpdateStatus,
+    ipc_rx: Receiver<IpcOpenRequest>,
     worker_ready: bool,
     library: LibraryStore,
     prefs: AppPrefs,
     context_config: ContextMenuConfig,
     on_home: bool,
     fullscreen: bool,
+    zen_mode: bool,
     sidebar_tab: SidebarTab,
     toc_editor: TocEditorState,
     home_ui: HomeUiState,
     radial_wheel: RadialWheelState,
     study_timer: StudyTimer,
+    command_palette: CommandPaletteState,
+    signature_pad: SignaturePadState,
+    sig_thumbs: HashMap<String, TextureHandle>,
+    tool_toast: ToolSwitchToast,
     shortcuts_editor_open: bool,
+    diagnostics_open: bool,
     active_tool: Tool,
     last_shape_tool: Tool,
     palette_open: bool,
@@ -233,6 +282,7 @@ struct PdfReaderApp {
     ctx_menu: ContextMenuState,
     search_open: bool,
     search_all_tabs: bool,
+    search_options: SearchOptions,
     home_search: String,
     tabs: Vec<TabDoc>,
     active_tab: usize,
@@ -240,9 +290,17 @@ struct PdfReaderApp {
     next_tab_id: u64,
     pending_opens: HashMap<u64, PendingOpenMeta>,
     password_prompt: Option<PasswordPrompt>,
+    disk_conflict_modal: Option<(u64, PathBuf)>,
+    active_op_progress: Option<(String, f32)>,
     cover_textures: HashMap<String, TextureHandle>,
     status_msg: String,
     pinch_active: bool,
+    reading_ruler_y: f32,
+    power_status: PowerStatus,
+    last_power_check: Instant,
+    system_accent: Option<Color32>,
+    os_animations: bool,
+    ocr_langs: Vec<String>,
     last_theme_check: Instant,
     last_session_save: Instant,
     restore_active_idx: Option<usize>,
@@ -253,7 +311,7 @@ struct PdfReaderApp {
 impl PdfReaderApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
-        startup_pdf: Option<PathBuf>,
+        startup_pdfs: Vec<PathBuf>,
         startup_page: Option<usize>,
     ) -> Self {
         let hwnd = extract_hwnd(cc);
@@ -261,6 +319,16 @@ impl PdfReaderApp {
         let library = LibraryStore::open_default();
         let mut prefs = library.load_prefs();
         let context_config = library.load_context_menu();
+        let system_accent = detect_windows_accent_color();
+        let os_animations = windows_animations_enabled();
+        let power_status = PowerStatus::query();
+        let ocr_langs = list_available_ocr_languages();
+
+        // Initialize native DirectX 12 / DX11 wgpu GPU shader renderer (#2, #3, #8)!
+        let gpu_renderer = cc
+            .wgpu_render_state
+            .as_ref()
+            .map(|rs| PdfGpuRenderer::init(rs, hw_profile.vram_budget_bytes));
 
         // Sync initial theme cleanly (honoring ThemeMode::Auto against Windows 11!)
         let resolved = prefs.theme_mode.resolve(detect_windows_light_theme());
@@ -268,35 +336,67 @@ impl PdfReaderApp {
         prefs.invert_pages_in_dark = resolved == AppTheme::Dark;
 
         install_windows11_fonts(&cc.egui_ctx);
-        apply_windows11_theme(&cc.egui_ctx, prefs.theme, prefs.touch_mode);
-        apply_win11_dwm_chrome(hwnd, prefs.theme);
+        let init_palette = FluentPalette::for_theme_and_preset(
+            prefs.theme,
+            prefs.palette_preset,
+            system_accent,
+            None,
+        );
+        apply_windows11_theme_with_palette(&cc.egui_ctx, prefs.theme, &init_palette, prefs.touch_mode);
+        apply_win11_dwm_chrome(hwnd, prefs.theme, prefs.mica_backdrop);
         install_windows_pen_hook(hwnd);
         let app_logo = load_app_logo_texture(&cc.egui_ctx);
 
         let worker = PdfWorker::spawn(cc.egui_ctx.clone());
         let ocr_worker = OcrWorker::spawn(cc.egui_ctx.clone());
+        let ocr_disk_cache = OcrDiskCache::open_default();
         let read_aloud = ReadAloudEngine::spawn(cc.egui_ctx.clone());
+        let define_worker = DefineWorker::spawn(cc.egui_ctx.clone());
+        let update_worker = UpdateWorker::spawn(cc.egui_ctx.clone());
+        let ipc_rx = start_ipc_server(cc.egui_ctx.clone());
+
+        if prefs.auto_check_updates {
+            update_worker.check_now();
+        }
+
+        let gpu_tag = gpu_renderer
+            .as_ref()
+            .and_then(|g| g.lock().ok().map(|s| s.adapter_summary().to_string()))
+            .unwrap_or_else(|| "CPU fallback".into());
 
         let mut app = Self {
             hwnd,
             app_logo,
             hw_profile,
+            gpu_renderer,
             worker,
             ocr_worker,
+            ocr_disk_cache,
             read_aloud,
             read_aloud_state: ReadAloudState::default(),
+            define_worker,
+            define_popover: DefinePopoverState::default(),
+            update_worker,
+            update_status: UpdateStatus::Idle,
+            ipc_rx,
             worker_ready: false,
             library,
             prefs,
             context_config,
             on_home: true,
             fullscreen: false,
+            zen_mode: false,
             sidebar_tab: SidebarTab::Contents,
             toc_editor: TocEditorState::default(),
             home_ui: HomeUiState::default(),
             radial_wheel: RadialWheelState::default(),
             study_timer: StudyTimer::default(),
+            command_palette: CommandPaletteState::default(),
+            signature_pad: SignaturePadState::default(),
+            sig_thumbs: HashMap::new(),
+            tool_toast: ToolSwitchToast::default(),
             shortcuts_editor_open: false,
+            diagnostics_open: false,
             active_tool: Tool::Select,
             last_shape_tool: Tool::Rectangle,
             palette_open: false,
@@ -309,6 +409,7 @@ impl PdfReaderApp {
             ctx_menu: ContextMenuState::default(),
             search_open: false,
             search_all_tabs: false,
+            search_options: SearchOptions::default(),
             home_search: String::new(),
             tabs: Vec::new(),
             active_tab: 0,
@@ -316,9 +417,17 @@ impl PdfReaderApp {
             next_tab_id: 1,
             pending_opens: HashMap::new(),
             password_prompt: None,
+            disk_conflict_modal: None,
+            active_op_progress: None,
             cover_textures: HashMap::new(),
-            status_msg: format!("Ready · {}", hw_profile.summary()),
+            status_msg: format!("Ready · {gpu_tag}"),
             pinch_active: false,
+            reading_ruler_y: 260.0,
+            power_status,
+            last_power_check: Instant::now(),
+            system_accent,
+            os_animations,
+            ocr_langs,
             last_theme_check: Instant::now(),
             last_session_save: Instant::now(),
             restore_active_idx: None,
@@ -326,20 +435,22 @@ impl PdfReaderApp {
             restore_on_home: None,
         };
 
-        if let Some(path) = startup_pdf {
-            app.request_open_pdf_with_meta(
-                &path,
-                None,
-                PendingOpenMeta {
-                    page_override: startup_page,
-                    zoom_override: None,
-                    fit_override: None,
-                    rotation_override: None,
-                    make_active: true,
-                },
-            );
+        if !startup_pdfs.is_empty() {
+            for (idx, path) in startup_pdfs.into_iter().enumerate() {
+                app.request_open_pdf_with_meta(
+                    &path,
+                    None,
+                    PendingOpenMeta {
+                        page_override: if idx == 0 { startup_page } else { None },
+                        zoom_override: None,
+                        fit_override: None,
+                        rotation_override: None,
+                        make_active: idx == 0,
+                    },
+                );
+            }
         } else {
-            // Instant Session Restore (#18): reopen last tabs cleanly if they still exist on disk!
+            // Instant Session Restore: reopen last tabs cleanly if they still exist on disk!
             let sess = app.library.load_session();
             let valid_tabs: Vec<SessionTabState> = sess
                 .tabs
@@ -370,14 +481,47 @@ impl PdfReaderApp {
         app
     }
 
-    fn active_tint_mode(&self) -> PageTintMode {
-        match self.prefs.theme {
-            AppTheme::Dark if self.prefs.invert_pages_in_dark => PageTintMode::DarkInverted,
-            AppTheme::Sepia => PageTintMode::Sepia {
-                warmth_pct: ((self.prefs.sepia_warmth * 100.0).round() as u8).clamp(15, 100),
-            },
-            _ => PageTintMode::Light,
-        }
+    fn current_palette(&self) -> FluentPalette {
+        let ambient = if self.prefs.ambient_cover_tint && !self.on_home {
+            self.tabs.get(self.active_tab).and_then(|t| t.ambient_cover_hue)
+        } else {
+            None
+        };
+        FluentPalette::for_theme_and_preset(
+            self.prefs.theme,
+            self.prefs.palette_preset,
+            self.system_accent,
+            ambient,
+        )
+    }
+
+    fn apply_theme_and_chrome(&mut self, ctx: &egui::Context) {
+        let pal = self.current_palette();
+        apply_windows11_theme_with_palette(ctx, self.prefs.theme, &pal, self.prefs.touch_mode);
+        apply_win11_dwm_chrome(self.hwnd, self.prefs.theme, self.prefs.mica_backdrop);
+    }
+
+    fn set_tool_with_toast(&mut self, tool: Tool, shortcut_badge: Option<u8>) {
+        self.active_tool = tool;
+        let dot = match tool {
+            Tool::Highlight1 => self.prefs.hl1.color.opaque(),
+            Tool::Highlight2 => self.prefs.hl2.color.opaque(),
+            Tool::Underline1 => self.prefs.ul1.color.opaque(),
+            Tool::Pen1 => self.prefs.pen1.color.opaque(),
+            Tool::Pen2 => self.prefs.pen2.color.opaque(),
+            Tool::Eraser | Tool::Redact => Rgba::RED_INK.opaque(),
+            Tool::Rectangle | Tool::Ellipse | Tool::Arrow | Tool::Callout => {
+                self.prefs.shape_color.opaque()
+            }
+            Tool::StickyNote => Rgba::ORANGE_NOTE.opaque(),
+            _ => self.current_palette().accent,
+        };
+        let txt = if let Some(d) = shortcut_badge {
+            format!("[{d}] {}", tool.label())
+        } else {
+            tool.label().to_string()
+        };
+        self.tool_toast.show(txt, dot);
     }
 
     fn set_theme_mode(&mut self, ctx: &egui::Context, mode: ThemeMode) {
@@ -385,9 +529,31 @@ impl PdfReaderApp {
         let resolved = mode.resolve(detect_windows_light_theme());
         self.prefs.theme = resolved;
         self.prefs.invert_pages_in_dark = resolved == AppTheme::Dark;
-        apply_windows11_theme(ctx, self.prefs.theme, self.prefs.touch_mode);
-        apply_win11_dwm_chrome(self.hwnd, self.prefs.theme);
+        self.apply_theme_and_chrome(ctx);
         self.library.save_prefs(&self.prefs);
+    }
+
+    fn set_palette_preset(&mut self, ctx: &egui::Context, preset: PalettePreset) {
+        self.prefs.palette_preset = preset;
+        if preset == PalettePreset::OledBlack || preset == PalettePreset::MidnightSlate {
+            self.prefs.theme_mode = ThemeMode::Dark;
+            self.prefs.theme = AppTheme::Dark;
+            self.prefs.invert_pages_in_dark = true;
+        } else if preset == PalettePreset::WarmPaper {
+            self.prefs.theme_mode = ThemeMode::Sepia;
+            self.prefs.theme = AppTheme::Sepia;
+            self.prefs.invert_pages_in_dark = false;
+        }
+        self.apply_theme_and_chrome(ctx);
+        self.library.save_prefs(&self.prefs);
+        self.status_msg = format!("Palette: {}", preset.label());
+    }
+
+    fn set_mica_backdrop(&mut self, ctx: &egui::Context, mat: MicaBackdrop) {
+        self.prefs.mica_backdrop = mat;
+        self.apply_theme_and_chrome(ctx);
+        self.library.save_prefs(&self.prefs);
+        self.status_msg = format!("Window material: {}", mat.label());
     }
 
     fn cycle_theme_quick(&mut self, ctx: &egui::Context) {
@@ -401,30 +567,88 @@ impl PdfReaderApp {
     }
 
     fn poll_auto_system_theme(&mut self, ctx: &egui::Context) {
-        if self.prefs.theme_mode != ThemeMode::Auto
-            || self.last_theme_check.elapsed() < Duration::from_secs(3)
-        {
+        if self.last_theme_check.elapsed() < Duration::from_secs(4) {
             return;
         }
         self.last_theme_check = Instant::now();
-        let resolved = ThemeMode::Auto.resolve(detect_windows_light_theme());
-        if resolved != self.prefs.theme {
-            self.prefs.theme = resolved;
-            self.prefs.invert_pages_in_dark = resolved == AppTheme::Dark;
-            apply_windows11_theme(ctx, self.prefs.theme, self.prefs.touch_mode);
-            apply_win11_dwm_chrome(self.hwnd, self.prefs.theme);
+        let new_accent = detect_windows_accent_color();
+        let accent_changed = new_accent != self.system_accent;
+        if accent_changed {
+            self.system_accent = new_accent;
+        }
+        let mut need_apply = accent_changed && self.prefs.palette_preset == PalettePreset::SystemAccent;
+        if self.prefs.theme_mode == ThemeMode::Auto {
+            let resolved = ThemeMode::Auto.resolve(detect_windows_light_theme());
+            if resolved != self.prefs.theme {
+                self.prefs.theme = resolved;
+                self.prefs.invert_pages_in_dark = resolved == AppTheme::Dark;
+                need_apply = true;
+            }
+        }
+        if need_apply {
+            self.apply_theme_and_chrome(ctx);
+        }
+    }
+
+    fn poll_power_and_ipc(&mut self) {
+        if self.last_power_check.elapsed() >= Duration::from_secs(10) {
+            self.last_power_check = Instant::now();
+            self.power_status = PowerStatus::query();
+        }
+        // Single-Instance Named Pipe IPC queue (#6): open all files selected in Windows Explorer!
+        while let Ok(req) = self.ipc_rx.try_recv() {
+            bring_window_to_front(self.hwnd);
+            for (i, path) in req.paths.into_iter().enumerate() {
+                if path.exists() {
+                    self.request_open_pdf_with_meta(
+                        &path,
+                        None,
+                        PendingOpenMeta {
+                            page_override: if i == 0 { req.page } else { None },
+                            zoom_override: None,
+                            fit_override: None,
+                            rotation_override: None,
+                            make_active: i == 0,
+                        },
+                    );
+                }
+            }
+        }
+        // Drain Define / Translate replies (#17)
+        for res in self.define_worker.drain_replies() {
+            self.define_popover.loading = false;
+            self.define_popover.result = Some(res);
+        }
+        // Drain Verified Auto-Updater replies (#18)
+        for st in self.update_worker.drain() {
+            if let UpdateStatus::Error(ref e) = st {
+                self.status_msg = e.clone();
+            } else if matches!(st, UpdateStatus::UpToDate) && matches!(self.update_status, UpdateStatus::Checking) {
+                self.status_msg = "Rust Pdf v3.0.0 is up to date!".into();
+            }
+            self.update_status = st;
         }
     }
 
     fn toggle_touch_mode(&mut self, ctx: &egui::Context) {
         self.prefs.touch_mode = !self.prefs.touch_mode;
-        apply_windows11_theme(ctx, self.prefs.theme, self.prefs.touch_mode);
+        self.apply_theme_and_chrome(ctx);
         self.library.save_prefs(&self.prefs);
         self.status_msg = if self.prefs.touch_mode {
             "Touchscreen Mode enabled — larger touch controls & handles".into()
         } else {
             "Desktop Mode enabled".into()
         };
+    }
+
+    fn active_tint_mode(&self) -> PageTintMode {
+        match self.prefs.theme {
+            AppTheme::Dark if self.prefs.invert_pages_in_dark => PageTintMode::DarkInverted,
+            AppTheme::Sepia => PageTintMode::Sepia {
+                warmth_pct: ((self.prefs.sepia_warmth * 100.0).round() as u8).clamp(15, 100),
+            },
+            _ => PageTintMode::Light,
+        }
     }
 
     fn persist_session_now(&mut self) {
@@ -530,10 +754,12 @@ impl PdfReaderApp {
             "Opening '{}'...",
             canonical.file_name().map(|s| s.to_string_lossy()).unwrap_or_default()
         );
+        let is_welcome = canonical == self.library.welcome_pdf_path();
         self.worker.send(WorkerCmd::OpenDoc {
             tab_id,
             path: canonical,
             password,
+            skip_sandbox: is_welcome,
         });
     }
 
@@ -659,6 +885,15 @@ impl PdfReaderApp {
                 WorkerReply::InitError(e) => {
                     self.status_msg = format!("PDFium error: {e}");
                 }
+                WorkerReply::OpProgress { label, pct } => {
+                    self.active_op_progress = Some((label, pct));
+                }
+                WorkerReply::OpClear => {
+                    self.active_op_progress = None;
+                }
+                WorkerReply::OpNotice { message } => {
+                    self.status_msg = message;
+                }
                 WorkerReply::PasswordRequired { tab_id, path } => {
                     self.pending_opens.remove(&tab_id);
                     let err = self
@@ -716,23 +951,29 @@ impl PdfReaderApp {
 
                     let lru_cap = NonZeroUsize::new(self.hw_profile.texture_lru_pages.max(12)).unwrap();
                     let make_active = meta.as_ref().map(|m| m.make_active).unwrap_or(true);
+                    let init_zoom = meta.as_ref().and_then(|m| m.zoom_override).unwrap_or(100);
+                    let file_hash = OcrDiskCache::file_fingerprint_hash(&path);
 
                     let tab = TabDoc {
                         tab_id,
                         path,
+                        file_hash,
                         title: title.clone(),
                         page_sizes: info.page_sizes,
                         security: info.security,
+                        signatures: info.signatures,
                         file_fingerprint: fp,
                         last_disk_check: Instant::now(),
                         external_change_detected: false,
                         saved_cover: has_cover,
+                        ambient_cover_hue: None,
                         current_page: start_page,
                         page_jump_draft: (start_page + 1).to_string(),
                         scroll_to_page: if start_page > 0 { Some(start_page) } else { None },
                         scroll_offset: Vec2::ZERO,
                         pending_scroll_offset: None,
-                        zoom_percent: meta.as_ref().and_then(|m| m.zoom_override).unwrap_or(100),
+                        zoom_percent: init_zoom,
+                        zoom_spring: SpringValue::new(init_zoom as f32),
                         fit_mode: meta
                             .as_ref()
                             .and_then(|m| m.fit_override)
@@ -752,6 +993,8 @@ impl PdfReaderApp {
                         page_textures: LruCache::new(lru_cap),
                         fallback_textures: HashMap::new(),
                         in_flight_renders: HashSet::new(),
+                        in_flight_tiles: HashSet::new(),
+                        in_flight_hl_masks: HashSet::new(),
                         thumb_textures: HashMap::new(),
                         in_flight_thumbs: HashSet::new(),
                         page_chars: HashMap::new(),
@@ -760,6 +1003,8 @@ impl PdfReaderApp {
                         ocr_completed: HashSet::new(),
                         page_links: HashMap::new(),
                         in_flight_links: HashSet::new(),
+                        page_forms: HashMap::new(),
+                        in_flight_forms: HashSet::new(),
                         page_crops: HashMap::new(),
                         nav_back: Vec::new(),
                         nav_forward: Vec::new(),
@@ -770,6 +1015,8 @@ impl PdfReaderApp {
                         search_query: String::new(),
                         search_hits: Vec::new(),
                         search_cursor: 0,
+                        search_gen: 0,
+                        search_running: false,
                     };
 
                     self.tabs.push(tab);
@@ -806,6 +1053,8 @@ impl PdfReaderApp {
                         let page_total = info.page_sizes.len();
                         tab.page_sizes = info.page_sizes;
                         tab.security = info.security;
+                        tab.signatures = info.signatures;
+                        tab.file_hash = OcrDiskCache::file_fingerprint_hash(&tab.path);
                         let target_pg = focus_page
                             .unwrap_or(tab.current_page)
                             .min(page_total.saturating_sub(1));
@@ -820,6 +1069,8 @@ impl PdfReaderApp {
                         tab.page_textures.clear();
                         tab.fallback_textures.clear();
                         tab.in_flight_renders.clear();
+                        tab.in_flight_tiles.clear();
+                        tab.in_flight_hl_masks.clear();
                         tab.thumb_textures.clear();
                         tab.in_flight_thumbs.clear();
                         tab.page_chars.clear();
@@ -828,7 +1079,14 @@ impl PdfReaderApp {
                         tab.ocr_completed.clear();
                         tab.page_links.clear();
                         tab.in_flight_links.clear();
+                        tab.page_forms.clear();
+                        tab.in_flight_forms.clear();
                         tab.page_crops.clear();
+                        if let Some(ref gpu) = self.gpu_renderer {
+                            if let Ok(mut g) = gpu.lock() {
+                                g.drop_tab(tab_id);
+                            }
+                        }
                         tab.text_selection = None;
                         tab.dirty = false;
                         tab.external_change_detected = false;
@@ -851,6 +1109,7 @@ impl PdfReaderApp {
                     page_native_annots,
                     page_chars,
                     page_links,
+                    page_forms,
                     content_crop,
                 } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
@@ -861,6 +1120,10 @@ impl PdfReaderApp {
                         if let Some(links) = page_links {
                             tab.in_flight_links.remove(&key.page_index);
                             tab.page_links.insert(key.page_index, links);
+                        }
+                        if let Some(forms) = page_forms {
+                            tab.in_flight_forms.remove(&key.page_index);
+                            tab.page_forms.insert(key.page_index, forms);
                         }
                         for (native_idx, subtype, rect) in page_native_annots {
                             let already = tab.annotations.iter().any(|a| {
@@ -881,9 +1144,7 @@ impl PdfReaderApp {
                             }
                         }
 
-                        // Smart OCR trigger: catches scanned pages (0 chars) AND hybrid/watermarked scans
-                        // with sparse native headers/footers (< 80 chars, or < 220 chars covering < 14% height)!
-                        // Prioritize current/adjacent pages so initial scroll-to-page never clogs OCR with Page 1!
+                        // Smart OCR trigger + Battery Saver awareness (#10) + Persistent OCR Disk Cache (#11)!
                         if let Some(chars) = page_chars {
                             tab.in_flight_chars.remove(&key.page_index);
                             let meaningful = meaningful_char_count(&chars);
@@ -894,61 +1155,146 @@ impl PdfReaderApp {
                             if !needs_ocr || near_current {
                                 tab.page_chars.insert(key.page_index, chars);
                             }
+                            let ocr_paused = self.prefs.battery_saver_throttle && self.power_status.battery_saver;
                             if needs_ocr
                                 && near_current
+                                && !ocr_paused
                                 && !tab.ocr_in_flight.contains(&key.page_index)
                                 && !tab.ocr_completed.contains(&key.page_index)
                             {
-                                tab.ocr_in_flight.insert(key.page_index);
-                                // Our OCR preprocessor cleanly auto-inverts Dark Mode & Sepia bitmaps, so any
-                                // visible bitmap >= 800px wide can be OCR'd IMMEDIATELY with zero extra PDFium wait!
-                                if bitmap.width >= 800 {
-                                    if let Some(&(pw, ph)) = tab.page_sizes.get(key.page_index) {
-                                        self.ocr_worker.enqueue(OcrRequest {
+                                // Instant hit from persistent tiny on-disk OCR cache (#11)!
+                                if let Some(cached) = self.ocr_disk_cache.load(&tab.file_hash, key.page_index, key.rotation) {
+                                    tab.ocr_completed.insert(key.page_index);
+                                    let merged = match tab.page_chars.get(&key.page_index) {
+                                        Some(existing) => merge_native_and_ocr_chars(existing, cached),
+                                        None => cached,
+                                    };
+                                    tab.page_chars.insert(key.page_index, merged);
+                                } else {
+                                    tab.ocr_in_flight.insert(key.page_index);
+                                    if bitmap.width >= 800 {
+                                        if let Some(&(pw, ph)) = tab.page_sizes.get(key.page_index) {
+                                            self.ocr_worker.enqueue(OcrRequest {
+                                                tab_id,
+                                                file_hash: tab.file_hash.clone(),
+                                                page_index: key.page_index,
+                                                page_w: pw,
+                                                page_h: ph,
+                                                rotation: key.rotation,
+                                                bmp_w: bitmap.width as u32,
+                                                bmp_h: bitmap.height as u32,
+                                                rgba: bitmap.rgba.clone(),
+                                            });
+                                        }
+                                    } else {
+                                        self.worker.send(WorkerCmd::RenderForOcr {
                                             tab_id,
                                             page_index: key.page_index,
-                                            page_w: pw,
-                                            page_h: ph,
                                             rotation: key.rotation,
-                                            bmp_w: bitmap.width as u32,
-                                            bmp_h: bitmap.height as u32,
-                                            rgba: bitmap.rgba.clone(),
                                         });
                                     }
-                                } else {
-                                    self.worker.send(WorkerCmd::RenderForOcr {
-                                        tab_id,
-                                        page_index: key.page_index,
-                                        rotation: key.rotation,
-                                    });
                                 }
                             }
                         }
 
-                        // Capture Page 1 cover thumbnail directly from clean live render
-                        if key.page_index == 0 && key.tint_mode == PageTintMode::Light && !tab.saved_cover {
-                            let path_str = tab.path.to_string_lossy().to_string();
-                            self.library.save_cover_from_rgba(
-                                &path_str,
-                                bitmap.width as u32,
-                                bitmap.height as u32,
-                                &bitmap.rgba,
-                            );
-                            let id = LibraryStore::doc_id(&path_str);
-                            self.cover_textures.remove(&id);
-                            tab.saved_cover = true;
+                        // Capture Page 1 cover thumbnail & dominant ambient hue (#25)
+                        if key.page_index == 0 && key.tint_mode == PageTintMode::Light {
+                            if tab.ambient_cover_hue.is_none() {
+                                tab.ambient_cover_hue =
+                                    sample_ambient_cover_hue(&bitmap.rgba, bitmap.width, bitmap.height);
+                            }
+                            if !tab.saved_cover {
+                                let path_str = tab.path.to_string_lossy().to_string();
+                                self.library.save_cover_from_rgba(
+                                    &path_str,
+                                    bitmap.width as u32,
+                                    bitmap.height as u32,
+                                    &bitmap.rgba,
+                                );
+                                let id = LibraryStore::doc_id(&path_str);
+                                self.cover_textures.remove(&id);
+                                tab.saved_cover = true;
+                            }
                         }
-                        let ci = egui::ColorImage::from_rgba_unmultiplied([bitmap.width, bitmap.height], &bitmap.rgba);
-                        let tex = ctx.load_texture(
-                            format!(
-                                "pg_{}_{}_{}_{:?}_{}",
-                                tab_id, key.page_index, key.width_bucket, key.tint_mode, key.annot_rev
-                            ),
-                            ci,
-                            egui::TextureOptions::LINEAR,
-                        );
-                        tab.fallback_textures.insert(key.page_index, tex.clone());
-                        tab.page_textures.put(key, tex);
+
+                        // Upload directly to byte-budgeted DirectX/wgpu VRAM store (#2, #3, #8)!
+                        if let Some(ref gpu) = self.gpu_renderer {
+                            if let Ok(mut g) = gpu.lock() {
+                                g.upload_page(
+                                    GpuTexKey {
+                                        tab_id,
+                                        page_index: key.page_index,
+                                        width_bucket: key.width_bucket,
+                                        rotation: key.rotation,
+                                        tile: None,
+                                        annot_rev: key.annot_rev,
+                                    },
+                                    bitmap.width,
+                                    bitmap.height,
+                                    &bitmap.rgba,
+                                );
+                            }
+                        } else {
+                            let ci = egui::ColorImage::from_rgba_unmultiplied([bitmap.width, bitmap.height], &bitmap.rgba);
+                            let tex = ctx.load_texture(
+                                format!(
+                                    "pg_{}_{}_{}_{:?}_{}",
+                                    tab_id, key.page_index, key.width_bucket, key.tint_mode, key.annot_rev
+                                ),
+                                ci,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            tab.fallback_textures.insert(key.page_index, tex.clone());
+                            tab.page_textures.put(key, tex);
+                        }
+                    }
+                }
+                WorkerReply::TileRendered { tab_id, key, bitmap } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
+                        tab.in_flight_tiles.remove(&key);
+                        if let Some(ref gpu) = self.gpu_renderer {
+                            if let Ok(mut g) = gpu.lock() {
+                                g.upload_page(
+                                    GpuTexKey {
+                                        tab_id,
+                                        page_index: key.page_index,
+                                        width_bucket: key.full_width_px,
+                                        rotation: key.rotation,
+                                        tile: Some(key.tile),
+                                        annot_rev: key.annot_rev,
+                                    },
+                                    bitmap.width,
+                                    bitmap.height,
+                                    &bitmap.rgba,
+                                );
+                            }
+                        }
+                    }
+                }
+                WorkerReply::HighlightMaskReady {
+                    tab_id,
+                    page_index,
+                    rotation,
+                    annot_rev,
+                    bitmap,
+                } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
+                        tab.in_flight_hl_masks.remove(&(page_index, annot_rev));
+                        if let Some(ref gpu) = self.gpu_renderer {
+                            if let Ok(mut g) = gpu.lock() {
+                                g.upload_highlight(
+                                    GpuHlKey {
+                                        tab_id,
+                                        page_index,
+                                        rotation,
+                                        annot_rev,
+                                    },
+                                    bitmap.width,
+                                    bitmap.height,
+                                    &bitmap.rgba,
+                                );
+                            }
+                        }
                     }
                 }
                 WorkerReply::OcrBitmapReady {
@@ -961,6 +1307,7 @@ impl PdfReaderApp {
                         if let Some(&(pw, ph)) = tab.page_sizes.get(page_index) {
                             self.ocr_worker.enqueue(OcrRequest {
                                 tab_id,
+                                file_hash: tab.file_hash.clone(),
                                 page_index,
                                 page_w: pw,
                                 page_h: ph,
@@ -1013,18 +1360,35 @@ impl PdfReaderApp {
                         }
                     }
                 }
-                WorkerReply::SearchFinished { tab_id, query, hits } => {
+                WorkerReply::SearchBatch {
+                    tab_id,
+                    query,
+                    search_gen,
+                    hits,
+                    done,
+                } => {
                     let is_active = self.tabs.get(self.active_tab).is_some_and(|t| t.tab_id == tab_id);
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
-                        let count = hits.len();
-                        tab.search_hits = hits;
-                        tab.search_cursor = 0;
+                        if search_gen != tab.search_gen {
+                            continue;
+                        }
+                        let had_zero = tab.search_hits.is_empty();
+                        tab.search_hits.extend(hits);
+                        if done {
+                            tab.search_running = false;
+                        }
                         if is_active {
-                            if let Some(first) = tab.search_hits.first() {
-                                let pg = first.page_index;
+                            if had_zero && !tab.search_hits.is_empty() {
+                                tab.search_cursor = 0;
+                                let pg = tab.search_hits[0].page_index;
                                 tab.jump_to_page(pg, true);
                             }
-                            self.status_msg = format!("Found {count} match(es) for '{query}'");
+                            let count = tab.search_hits.len();
+                            if done {
+                                self.status_msg = format!("Found {count} match(es) for '{query}'");
+                            } else {
+                                self.status_msg = format!("Searching... {count} match(es) so far");
+                            }
                         }
                     }
                 }
@@ -1040,12 +1404,23 @@ impl PdfReaderApp {
                             tab.title = stem.to_string_lossy().to_string();
                         }
                         tab.annotations = reloaded.saved_annotations;
+                        tab.signatures = reloaded.signatures;
+                        tab.file_hash = OcrDiskCache::file_fingerprint_hash(&dest_path);
                         tab.next_annot_id = tab.annotations.iter().map(|a| a.id).max().unwrap_or(99) + 1;
                         tab.annot_rev += 1;
                         tab.page_textures.clear();
                         tab.in_flight_renders.clear();
+                        tab.in_flight_tiles.clear();
+                        tab.in_flight_hl_masks.clear();
                         tab.thumb_textures.clear();
                         tab.in_flight_thumbs.clear();
+                        tab.page_forms.clear();
+                        tab.in_flight_forms.clear();
+                        if let Some(ref gpu) = self.gpu_renderer {
+                            if let Ok(mut g) = gpu.lock() {
+                                g.drop_tab(tab_id);
+                            }
+                        }
                         tab.dirty = false;
                         tab.external_change_detected = false;
                         tab.file_fingerprint = file_fingerprint(&dest_path);
@@ -1271,6 +1646,19 @@ impl PdfReaderApp {
         if self.tabs[self.active_tab].saving {
             return;
         }
+        // Save-conflict detection (#4): if disk changed externally while user has unsaved edits, prompt first!
+        if !save_as && self.tabs[self.active_tab].external_change_detected {
+            let t = &self.tabs[self.active_tab];
+            self.disk_conflict_modal = Some((t.tab_id, t.path.clone()));
+            return;
+        }
+        self.save_active_tab_force(save_as);
+    }
+
+    fn save_active_tab_force(&mut self, save_as: bool) {
+        if self.on_home || self.active_tab >= self.tabs.len() {
+            return;
+        }
         let target_path = if save_as {
             let default_name = format!("{}.pdf", self.tabs[self.active_tab].title);
             match rfd::FileDialog::new()
@@ -1288,12 +1676,160 @@ impl PdfReaderApp {
 
         let tab = &mut self.tabs[self.active_tab];
         tab.saving = true;
-        self.status_msg = format!("Saving '{}'...", target_path.display());
+        let form_edits: Vec<FormFieldInfo> = tab
+            .page_forms
+            .values()
+            .flat_map(|v| v.iter().filter(|f| f.modified).cloned())
+            .collect();
+        self.status_msg = format!("Saving & pre-flight verifying '{}'...", target_path.display());
         self.worker.send(WorkerCmd::SaveDoc {
             tab_id: tab.tab_id,
             dest_path: target_path,
             annotations: tab.annotations.clone(),
+            form_edits,
         });
+    }
+
+    fn apply_pending_redactions_active_tab(&mut self) {
+        if self.on_home || self.active_tab >= self.tabs.len() {
+            return;
+        }
+        let tab = &self.tabs[self.active_tab];
+        let reds: Vec<(usize, PdfRect)> = tab
+            .annotations
+            .iter()
+            .filter(|a| !a.is_deleted)
+            .filter_map(|a| match a.kind {
+                AnnotationKind::Redaction { rect, applied: false } => Some((a.page_index, rect)),
+                _ => None,
+            })
+            .collect();
+        if reds.is_empty() {
+            self.status_msg = "No pending redaction boxes on this PDF — select Permanent Redact tool first.".into();
+            return;
+        }
+        let tid = tab.tab_id;
+        self.status_msg = format!("Applying {} permanent redaction(s)...", reds.len());
+        self.worker.send(WorkerCmd::ApplyRedactions {
+            tab_id: tid,
+            redactions: reds,
+        });
+    }
+
+    fn strip_metadata_active_tab(&mut self) {
+        if self.on_home || self.active_tab >= self.tabs.len() {
+            return;
+        }
+        let tab = &self.tabs[self.active_tab];
+        let default_name = format!("{} - Clean.pdf", tab.title);
+        if let Some(dest) = rfd::FileDialog::new()
+            .set_title("Save Metadata-Free PDF")
+            .set_file_name(&default_name)
+            .add_filter("PDF Documents", &["pdf"])
+            .save_file()
+        {
+            let tid = tab.tab_id;
+            self.status_msg = "Stripping all PDF metadata...".into();
+            self.worker.send(WorkerCmd::StripMetadata {
+                tab_id: tid,
+                dest_path: dest,
+            });
+        }
+    }
+
+    fn export_annotated_pages_active_tab(&mut self) {
+        if self.on_home || self.active_tab >= self.tabs.len() {
+            return;
+        }
+        let tab = &self.tabs[self.active_tab];
+        let mut pages: Vec<usize> = tab
+            .annotations
+            .iter()
+            .filter(|a| !a.is_deleted)
+            .map(|a| a.page_index)
+            .chain(tab.bookmarks.iter().map(|b| b.page_index))
+            .collect();
+        pages.sort_unstable();
+        pages.dedup();
+        if pages.is_empty() {
+            self.status_msg = "No annotated or bookmarked pages yet to export.".into();
+            return;
+        }
+        let default_name = format!("{} - Study Guide ({} pp).pdf", tab.title, pages.len());
+        if let Some(dest) = rfd::FileDialog::new()
+            .set_title("Export Annotated & Bookmarked Pages")
+            .set_file_name(&default_name)
+            .add_filter("PDF Documents", &["pdf"])
+            .save_file()
+        {
+            self.worker.send(WorkerCmd::ExportSelectedPages {
+                tab_id: tab.tab_id,
+                dest_path: dest,
+                page_indices: pages,
+                annotations: tab.annotations.clone(),
+            });
+        }
+    }
+
+    fn flatten_annotations_active_tab(&mut self) {
+        if self.on_home || self.active_tab >= self.tabs.len() {
+            return;
+        }
+        let tab = &self.tabs[self.active_tab];
+        let default_name = format!("{} - Flattened.pdf", tab.title);
+        if let Some(dest) = rfd::FileDialog::new()
+            .set_title("Save Flattened PDF Copy")
+            .set_file_name(&default_name)
+            .add_filter("PDF Documents", &["pdf"])
+            .save_file()
+        {
+            let form_edits: Vec<FormFieldInfo> = tab
+                .page_forms
+                .values()
+                .flat_map(|v| v.iter().filter(|f| f.modified).cloned())
+                .collect();
+            self.worker.send(WorkerCmd::FlattenAnnotations {
+                tab_id: tab.tab_id,
+                dest_path: dest,
+                annotations: tab.annotations.clone(),
+                form_edits,
+            });
+        }
+    }
+
+    fn stamp_signature_on_active_page(&mut self, png_bytes: Vec<u8>, w: u32, h: u32) {
+        if self.on_home || self.active_tab >= self.tabs.len() {
+            return;
+        }
+        let tab = &mut self.tabs[self.active_tab];
+        let page = tab.current_page;
+        let (pw, ph) = tab.page_sizes.get(page).copied().unwrap_or((612.0, 792.0));
+        let aspect = (h as f32 / w.max(1) as f32).clamp(0.15, 2.0);
+        let draw_w = 180.0_f32.min(pw * 0.45);
+        let draw_h = (draw_w * aspect).max(32.0);
+        let pt = PdfPt::new(((pw - draw_w) * 0.5).max(32.0), (ph * 0.65).min(ph - draw_h - 32.0));
+
+        tab.undo.record("Stamp Signature", &tab.annotations, &tab.bookmarks);
+        let id = tab.next_annot_id;
+        tab.next_annot_id += 1;
+        tab.annotations.push(Annotation {
+            id,
+            page_index: page,
+            native_annot_index: None,
+            is_new: true,
+            is_modified: false,
+            is_deleted: false,
+            kind: AnnotationKind::ImageStamp {
+                rect: PdfRect::new(pt.x, pt.y, draw_w, draw_h),
+                width_px: w,
+                height_px: h,
+                png_bytes,
+            },
+        });
+        tab.selected_annot_id = Some(id);
+        tab.dirty = true;
+        self.active_tool = Tool::Select;
+        self.status_msg = "Placed signature on page — drag to position or corner-resize".into();
     }
 
     fn paste_clipboard_image(&mut self, page_override: Option<usize>, pt_override: Option<PdfPt>) {
@@ -1348,29 +1884,45 @@ impl PdfReaderApp {
             return;
         }
         let q = self.tabs[self.active_tab].search_query.trim().to_string();
+        let gen = self.worker.bump_search_generation();
         if q.is_empty() {
             for t in &mut self.tabs {
                 t.search_hits.clear();
                 t.search_cursor = 0;
+                t.search_running = false;
             }
             return;
         }
+        let opts = self.search_options;
         if self.search_all_tabs {
             for t in &mut self.tabs {
                 t.search_query = q.clone();
+                t.search_hits.clear();
+                t.search_cursor = 0;
+                t.search_gen = gen;
+                t.search_running = true;
                 self.worker.send(WorkerCmd::Search {
                     tab_id: t.tab_id,
                     query: q.clone(),
+                    options: opts,
+                    search_gen: gen,
                     candidate_pages: Vec::new(),
                 });
             }
-            self.status_msg = format!("Searching all {} open tab(s) for '{q}'...", self.tabs.len());
+            self.status_msg = format!("Streaming search across {} tab(s) for '{q}'...", self.tabs.len());
         } else {
-            let tid = self.tabs[self.active_tab].tab_id;
-            self.status_msg = format!("Searching live file for '{q}'...");
+            let tab = &mut self.tabs[self.active_tab];
+            tab.search_hits.clear();
+            tab.search_cursor = 0;
+            tab.search_gen = gen;
+            tab.search_running = true;
+            let tid = tab.tab_id;
+            self.status_msg = format!("Streaming search for '{q}'...");
             self.worker.send(WorkerCmd::Search {
                 tab_id: tid,
                 query: q,
+                options: opts,
+                search_gen: gen,
                 candidate_pages: Vec::new(),
             });
         }
@@ -1382,6 +1934,11 @@ impl PdfReaderApp {
         }
         let removed = self.tabs.remove(i);
         self.worker.send(WorkerCmd::CloseDoc { tab_id: removed.tab_id });
+        if let Some(ref gpu) = self.gpu_renderer {
+            if let Ok(mut g) = gpu.lock() {
+                g.drop_tab(removed.tab_id);
+            }
+        }
         if let Some(st) = self.split_tab {
             if st == i {
                 self.split_tab = None;
@@ -1491,13 +2048,19 @@ impl PdfReaderApp {
             }
             if k_z0 {
                 tab.zoom_percent = 100;
+                tab.zoom_spring.target = 100.0;
                 tab.fit_mode = ZoomFitMode::Custom;
+                self.worker.bump_render_generation();
             } else if k_zin {
-                tab.zoom_percent = (tab.zoom_percent + 20).min(400);
+                tab.zoom_percent = (tab.zoom_percent + 20).min(500);
+                tab.zoom_spring.target = tab.zoom_percent as f32;
                 tab.fit_mode = ZoomFitMode::Custom;
+                self.worker.bump_render_generation();
             } else if k_zout {
                 tab.zoom_percent = tab.zoom_percent.saturating_sub(20).max(25);
+                tab.zoom_spring.target = tab.zoom_percent as f32;
                 tab.fit_mode = ZoomFitMode::Custom;
+                self.worker.bump_render_generation();
             }
         }
 
@@ -1505,7 +2068,11 @@ impl PdfReaderApp {
             || self.toc_editor.open
             || self.ctx_menu.editor_open
             || self.shortcuts_editor_open
+            || self.diagnostics_open
+            || self.command_palette.open
+            || self.signature_pad.open
             || self.password_prompt.is_some()
+            || self.disk_conflict_modal.is_some()
             || self.on_home
             || self
                 .tabs
@@ -1528,6 +2095,9 @@ impl PdfReaderApp {
             undo_k,
             redo_k,
             full_k,
+            zen_k,
+            palette_k,
+            hide_annots_k,
             esc_k,
             del_k,
             radial_k,
@@ -1573,12 +2143,41 @@ impl PdfReaderApp {
                 ctrl && i.key_pressed(Key::Z) && !typing_active,
                 ctrl && i.key_pressed(Key::Y) && !typing_active,
                 i.key_pressed(Key::F11),
+                i.key_pressed(Key::F10),
+                (ctrl && i.key_pressed(Key::K)) || (ctrl && shift && i.key_pressed(Key::P)),
+                ctrl && shift && i.key_pressed(Key::H),
                 i.key_pressed(Key::Escape),
                 (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) && !typing_active,
                 !typing_active && !ctrl && !i.modifiers.alt && i.key_pressed(Key::Q),
                 digit,
             )
         });
+
+        if palette_k {
+            self.command_palette.open = !self.command_palette.open;
+            if self.command_palette.open {
+                self.command_palette.query.clear();
+                self.command_palette.selected_idx = 0;
+                self.command_palette.focus_input = true;
+            }
+        }
+        if zen_k && !self.on_home {
+            self.zen_mode = !self.zen_mode;
+            self.status_msg = if self.zen_mode {
+                "Zen Reading Mode — move cursor to top edge or press F10 / Esc to exit".into()
+            } else {
+                "Exited Zen Mode".into()
+            };
+        }
+        if hide_annots_k && !self.on_home {
+            self.prefs.hide_all_annotations = !self.prefs.hide_all_annotations;
+            self.library.save_prefs(&self.prefs);
+            self.status_msg = if self.prefs.hide_all_annotations {
+                "Annotations hidden (Active Recall mode · Ctrl+Shift+H to show)".into()
+            } else {
+                "Annotations visible".into()
+            };
+        }
 
         if open_k {
             self.open_pdf_dialog();
@@ -1638,6 +2237,9 @@ impl PdfReaderApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
         }
         if esc_k {
+            if self.zen_mode {
+                self.zen_mode = false;
+            }
             if self.fullscreen {
                 self.fullscreen = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -1646,6 +2248,7 @@ impl PdfReaderApp {
             self.palette_open = false;
             self.open_flyout = None;
             self.radial_wheel.open = false;
+            self.define_popover.open = false;
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 tab.editing_freetext_id = None;
             }
@@ -1665,26 +2268,30 @@ impl PdfReaderApp {
         }
         if let Some(d) = digit {
             if let Some(tool) = Tool::from_shortcut_digit(d, &self.prefs.shortcut_slots) {
-                self.active_tool = tool;
                 self.palette_open = false;
+                self.set_tool_with_toast(tool, Some(d));
                 self.status_msg = format!("Shortcut [{d}]: {}", tool.label());
             }
         }
 
-        // Smooth single-step Ctrl + Wheel / Trackpad pinch zoom
+        // Smooth single-step Ctrl + Wheel / Trackpad pinch zoom (up to 500% with tiled rendering #3 + spring #23!)
         if !self.on_home && self.active_tab < self.tabs.len() {
             let zoom_factor = ctx.input(|i| i.zoom_delta());
             if (zoom_factor - 1.0).abs() > 0.005 {
                 let tab = &mut self.tabs[self.active_tab];
-                tab.zoom_percent = ((tab.zoom_percent as f32) * zoom_factor).clamp(25.0, 400.0).round() as u32;
+                tab.zoom_percent = ((tab.zoom_percent as f32) * zoom_factor).clamp(25.0, 500.0).round() as u32;
+                tab.zoom_spring.target = tab.zoom_percent as f32;
                 tab.fit_mode = ZoomFitMode::Custom;
+                self.worker.bump_render_generation();
             } else if ctrl {
                 let scroll_y = ctx.input(|i| i.raw_scroll_delta.y);
                 if scroll_y.abs() > 1.0 {
                     let tab = &mut self.tabs[self.active_tab];
                     let step = if scroll_y > 0.0 { 15i32 } else { -15i32 };
-                    tab.zoom_percent = (tab.zoom_percent as i32 + step).clamp(25, 400) as u32;
+                    tab.zoom_percent = (tab.zoom_percent as i32 + step).clamp(25, 500) as u32;
+                    tab.zoom_spring.target = tab.zoom_percent as f32;
                     tab.fit_mode = ZoomFitMode::Custom;
+                    self.worker.bump_render_generation();
                 }
             }
         }
@@ -1873,8 +2480,9 @@ impl PdfReaderApp {
                                 is_deleted: false,
                                 kind: AnnotationKind::StickyNote {
                                     pos: pt,
-                                    text: "Note".into(),
+                                    text: String::new(),
                                     color: Rgba::ORANGE_NOTE,
+                                    expanded: true,
                                 },
                             });
                             tab.dirty = true;
@@ -1924,25 +2532,31 @@ impl PdfReaderApp {
                     self.library.save_prefs(&self.prefs);
                 }
                 ReaderEvent::SelectTool(tool) => {
-                    self.active_tool = tool;
+                    self.set_tool_with_toast(tool, None);
                     self.status_msg = format!("Tool: {}", tool.label());
                 }
                 ReaderEvent::ZoomIn => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.zoom_percent = (tab.zoom_percent + 20).min(400);
+                        tab.zoom_percent = (tab.zoom_percent + 20).min(500);
+                        tab.zoom_spring.target = tab.zoom_percent as f32;
                         tab.fit_mode = ZoomFitMode::Custom;
+                        self.worker.bump_render_generation();
                     }
                 }
                 ReaderEvent::ZoomOut => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         tab.zoom_percent = tab.zoom_percent.saturating_sub(20).max(25);
+                        tab.zoom_spring.target = tab.zoom_percent as f32;
                         tab.fit_mode = ZoomFitMode::Custom;
+                        self.worker.bump_render_generation();
                     }
                 }
                 ReaderEvent::ResetZoom => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         tab.zoom_percent = 100;
+                        tab.zoom_spring.target = 100.0;
                         tab.fit_mode = ZoomFitMode::Custom;
+                        self.worker.bump_render_generation();
                     }
                 }
                 ReaderEvent::SetFitMode(mode) => {
@@ -1950,7 +2564,9 @@ impl PdfReaderApp {
                         tab.fit_mode = mode;
                         if mode == ZoomFitMode::FitPage {
                             tab.zoom_percent = 85;
+                            tab.zoom_spring.target = 85.0;
                         }
+                        self.worker.bump_render_generation();
                     }
                 }
                 ReaderEvent::PanScroll(delta) => {
@@ -2040,6 +2656,31 @@ impl PdfReaderApp {
                         self.start_read_aloud_text(sel.page, sel.text, sel.quads);
                     }
                 }
+                ReaderEvent::DefineSelectedText(anchor) => {
+                    if let Some(sel) = self.tabs.get(self.active_tab).and_then(|t| t.text_selection.clone()) {
+                        let word = clean_lookup_word(&sel.text);
+                        if !word.is_empty() {
+                            self.define_popover.open = true;
+                            self.define_popover.loading = true;
+                            self.define_popover.query_word = word.clone();
+                            self.define_popover.anchor = anchor + Vec2::new(0.0, 38.0);
+                            self.define_popover.result = None;
+                            self.define_worker.lookup(&word);
+                        }
+                    }
+                }
+                ReaderEvent::ToggleStickyNote(id) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        if let Some(a) = tab.annotations.iter_mut().find(|a| a.id == id) {
+                            if let AnnotationKind::StickyNote { expanded, .. } = &mut a.kind {
+                                *expanded = !*expanded;
+                            }
+                        }
+                    }
+                }
+                ReaderEvent::OpenSignaturePad => {
+                    self.signature_pad.open = true;
+                }
                 ReaderEvent::ClickLink(dest) => match dest {
                     LinkDest::InternalPage(target_pg) => {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -2120,7 +2761,88 @@ impl PdfReaderApp {
                 tab_id,
                 path,
                 password: Some(pwd),
+                skip_sandbox: false,
             });
+        }
+    }
+
+    fn execute_palette_action(&mut self, ctx: &egui::Context, act: PaletteAction) {
+        match act {
+            PaletteAction::JumpToPage(pg) => {
+                if !self.on_home && self.active_tab < self.tabs.len() {
+                    self.tabs[self.active_tab].jump_to_page(pg, true);
+                }
+            }
+            PaletteAction::ToggleZenMode => {
+                if !self.on_home {
+                    self.zen_mode = !self.zen_mode;
+                }
+            }
+            PaletteAction::ToggleReadingRuler => {
+                self.prefs.reading_ruler = !self.prefs.reading_ruler;
+                self.library.save_prefs(&self.prefs);
+                self.status_msg = if self.prefs.reading_ruler {
+                    "Reading Ruler enabled (follows cursor & Up/Down arrows)".into()
+                } else {
+                    "Reading Ruler off".into()
+                };
+            }
+            PaletteAction::ToggleTwoPageSpread => {
+                self.prefs.two_page_spread = !self.prefs.two_page_spread;
+                self.library.save_prefs(&self.prefs);
+            }
+            PaletteAction::ToggleSplitScreen => {
+                if self.tabs.len() >= 2 {
+                    if self.split_tab.is_some() {
+                        self.split_tab = None;
+                    } else {
+                        self.split_tab = (0..self.tabs.len()).find(|&i| i != self.active_tab);
+                    }
+                    self.persist_session_now();
+                } else {
+                    self.status_msg = "Open at least 2 PDFs to use Split-Screen Compare".into();
+                }
+            }
+            PaletteAction::ToggleTrimMargins => {
+                self.prefs.trim_margins = !self.prefs.trim_margins;
+                self.library.save_prefs(&self.prefs);
+            }
+            PaletteAction::ToggleHideAnnotations => {
+                self.prefs.hide_all_annotations = !self.prefs.hide_all_annotations;
+                self.library.save_prefs(&self.prefs);
+            }
+            PaletteAction::ToggleStudyTimer => {
+                self.prefs.show_study_timer = !self.prefs.show_study_timer;
+                self.library.save_prefs(&self.prefs);
+            }
+            PaletteAction::ToggleAmbientTint => {
+                self.prefs.ambient_cover_tint = !self.prefs.ambient_cover_tint;
+                self.library.save_prefs(&self.prefs);
+            }
+            PaletteAction::SetThemeMode(m) => self.set_theme_mode(ctx, m),
+            PaletteAction::SetPalettePreset(pr) => self.set_palette_preset(ctx, pr),
+            PaletteAction::SetMicaBackdrop(m) => self.set_mica_backdrop(ctx, m),
+            PaletteAction::SelectTool(t) => self.set_tool_with_toast(t, None),
+            PaletteAction::OpenSignaturePad => self.signature_pad.open = true,
+            PaletteAction::ApplyPendingRedactions => self.apply_pending_redactions_active_tab(),
+            PaletteAction::StripMetadata => self.strip_metadata_active_tab(),
+            PaletteAction::ExportAnnotatedPages => self.export_annotated_pages_active_tab(),
+            PaletteAction::FlattenAnnotations => self.flatten_annotations_active_tab(),
+            PaletteAction::ExportNotesMarkdown => self.export_notes_markdown(),
+            PaletteAction::RunOcrPage => self.trigger_manual_ocr_current_page(),
+            PaletteAction::PrintDocument => self.print_active_tab(),
+            PaletteAction::OpenDiagnostics => self.diagnostics_open = true,
+            PaletteAction::OpenShortcutsEditor => self.shortcuts_editor_open = true,
+            PaletteAction::CheckUpdates => {
+                self.status_msg = "Checking GitHub Releases for Rust Pdf updates...".into();
+                self.update_worker.check_now();
+            }
+            PaletteAction::OpenFileDialog => self.open_pdf_dialog(),
+            PaletteAction::GoHome => {
+                self.on_home = true;
+                self.zen_mode = false;
+                self.persist_session_now();
+            }
         }
     }
 
@@ -2137,11 +2859,20 @@ impl PdfReaderApp {
 
         let mut close = false;
         let mut set_mode: Option<ThemeMode> = None;
+        let mut set_preset: Option<PalettePreset> = None;
+        let mut set_backdrop: Option<MicaBackdrop> = None;
         let mut do_welcome = false;
         let mut toggle_touch = false;
         let mut do_reload_live = false;
         let mut do_save_as = false;
         let mut do_ocr_now = false;
+        let mut do_open_cmd = false;
+        let mut do_open_diag = false;
+        let mut do_open_sigs = false;
+        let mut do_check_updates = false;
+        let mut do_export_annotated = false;
+        let mut do_flatten = false;
+        let mut do_strip_meta = false;
         let mut save_prefs_now = false;
         let mut dummy_events: Vec<ReaderEvent> = Vec::new();
 
@@ -2405,34 +3136,74 @@ impl PdfReaderApp {
                         ui.add(egui::Slider::new(&mut self.write_text_size, 10.0..=48.0).text("Font size"));
                     }
                     ToolbarFlyout::Theme => {
-                        ui.set_width(236.0);
-                        ui.label(RichText::new("Reading Appearance").strong().size(13.0));
+                        ui.set_width(276.0);
+                        ui.label(RichText::new("Reading Appearance & GPU Shaders").strong().size(13.0));
                         ui.add_space(6.0);
                         for mode in [ThemeMode::Auto, ThemeMode::Light, ThemeMode::Sepia, ThemeMode::Dark] {
                             let sel = self.prefs.theme_mode == mode;
                             if ui.selectable_label(sel, mode.label()).clicked() {
                                 set_mode = Some(mode);
-                                if mode != ThemeMode::Sepia {
-                                    close = true;
-                                }
                             }
                         }
                         if self.prefs.theme == AppTheme::Sepia {
-                            ui.add_space(6.0);
+                            ui.add_space(5.0);
                             if ui.add(egui::Slider::new(&mut self.prefs.sepia_warmth, 0.2..=1.0).text("Warmth")).changed() {
                                 save_prefs_now = true;
                             }
                         }
                         if self.prefs.theme == AppTheme::Dark {
                             ui.add_space(4.0);
-                            if ui.checkbox(&mut self.prefs.invert_pages_in_dark, "Invert PDF pages in Dark Mode").changed() {
+                            if ui.checkbox(&mut self.prefs.invert_pages_in_dark, "GPU hue-preserving dark pages").changed() {
                                 save_prefs_now = true;
                             }
                         }
+                        ui.separator();
+                        ui.label(RichText::new("Fluent Palette Preset").size(11.5).strong().color(p.text_secondary));
+                        for pr in PalettePreset::ALL {
+                            if ui.selectable_label(self.prefs.palette_preset == pr, pr.label()).clicked() {
+                                set_preset = Some(pr);
+                            }
+                        }
+                        ui.separator();
+                        ui.label(RichText::new("Windows 11 Window Material").size(11.5).strong().color(p.text_secondary));
+                        ui.horizontal_wrapped(|ui| {
+                            for mat in MicaBackdrop::ALL {
+                                if ui.selectable_label(self.prefs.mica_backdrop == mat, mat.label()).clicked() {
+                                    set_backdrop = Some(mat);
+                                }
+                            }
+                        });
+                        ui.separator();
+                        if ui.checkbox(&mut self.prefs.reading_ruler, "Reading Ruler / Focus Band").changed() {
+                            save_prefs_now = true;
+                        }
+                        if self.prefs.reading_ruler {
+                            if ui.add(egui::Slider::new(&mut self.prefs.reading_ruler_height, 24.0..=110.0).text("Band")).changed() {
+                                save_prefs_now = true;
+                            }
+                            if ui.add(egui::Slider::new(&mut self.prefs.reading_ruler_dim, 0.12..=0.68).text("Dim")).changed() {
+                                save_prefs_now = true;
+                            }
+                        }
+                        if ui.checkbox(&mut self.prefs.ambient_cover_tint, "Subtle book-cover canvas tint").changed() {
+                            save_prefs_now = true;
+                        }
+                        if ui.checkbox(&mut self.prefs.smooth_animations, "Smooth spring zoom animations").changed() {
+                            save_prefs_now = true;
+                        }
                     }
                     ToolbarFlyout::More => {
-                        ui.set_width(268.0);
+                        ui.set_width(278.0);
+                        if ui.button(format!("{}  Spotlight Command Palette (Ctrl+K)", icons::COMMAND)).clicked() {
+                            do_open_cmd = true;
+                            close = true;
+                        }
                         if !self.on_home && self.active_tab < self.tabs.len() {
+                            if ui.button(format!("{}  Zen Distraction-Free Mode (F10)", icons::FULLSCREEN)).clicked() {
+                                self.zen_mode = !self.zen_mode;
+                                close = true;
+                            }
+                            ui.separator();
                             if ui.button("Save As... (Ctrl+Shift+S)").clicked() {
                                 do_save_as = true;
                                 close = true;
@@ -2445,16 +3216,50 @@ impl PdfReaderApp {
                                 do_reload_live = true;
                                 close = true;
                             }
-                            if ui.button("Add Sticky Note").clicked() {
-                                self.active_tool = Tool::StickyNote;
+                            if ui.button(format!("{}  Handwritten / Image Signatures...", icons::SIGNATURE)).clicked() {
+                                do_open_sigs = true;
+                                close = true;
+                            }
+                            if ui.button(format!("{}  Permanent Redaction Tool", icons::REDACT)).clicked() {
+                                self.set_tool_with_toast(Tool::Redact, None);
+                                close = true;
+                            }
+                            if ui.button(format!("{}  Add Callout Box (with Arrow)", icons::CALLOUT)).clicked() {
+                                self.set_tool_with_toast(Tool::Callout, None);
+                                close = true;
+                            }
+                            if ui.button(format!("{}  Add Collapsible Sticky Note", icons::NOTE)).clicked() {
+                                self.set_tool_with_toast(Tool::StickyNote, None);
                                 close = true;
                             }
                             ui.separator();
+                            if ui.button("Export Annotated/Bookmarked Pages...").clicked() {
+                                do_export_annotated = true;
+                                close = true;
+                            }
+                            if ui.button("Flatten Annotations into Copy...").clicked() {
+                                do_flatten = true;
+                                close = true;
+                            }
+                            if ui.button("Strip All PDF Metadata...").clicked() {
+                                do_strip_meta = true;
+                                close = true;
+                            }
+                            ui.separator();
+                        }
+                        if ui.checkbox(&mut self.prefs.hide_all_annotations, "Hide all annotations (Ctrl+Shift+H)").changed() {
+                            save_prefs_now = true;
                         }
                         if ui.checkbox(&mut self.prefs.show_progress_bar, "Reading progress bar").changed() {
                             save_prefs_now = true;
                         }
                         if ui.checkbox(&mut self.prefs.show_study_timer, "Study / Pomodoro timer").changed() {
+                            save_prefs_now = true;
+                        }
+                        if ui.checkbox(&mut self.prefs.battery_saver_throttle, "Battery Saver auto-throttle").changed() {
+                            save_prefs_now = true;
+                        }
+                        if ui.checkbox(&mut self.prefs.auto_check_updates, "Auto-check GitHub updates").changed() {
                             save_prefs_now = true;
                         }
                         if ui.button("Customize 1–9 Floating Shortcuts...").clicked() {
@@ -2463,6 +3268,14 @@ impl PdfReaderApp {
                         }
                         if ui.button("Customize context menu...").clicked() {
                             self.ctx_menu.editor_open = true;
+                            close = true;
+                        }
+                        if ui.button(format!("{}  System Diagnostics & VRAM Health...", icons::DIAGNOSTICS)).clicked() {
+                            do_open_diag = true;
+                            close = true;
+                        }
+                        if ui.button(format!("{}  Check for Updates (SHA-256)...", icons::UPDATE)).clicked() {
+                            do_check_updates = true;
                             close = true;
                         }
                         if ui
@@ -2480,12 +3293,6 @@ impl PdfReaderApp {
                             do_welcome = true;
                             close = true;
                         }
-                        ui.separator();
-                        ui.label(
-                            RichText::new(self.hw_profile.summary())
-                                .size(10.5)
-                                .color(p.text_secondary),
-                        );
                     }
                 });
             });
@@ -2508,6 +3315,36 @@ impl PdfReaderApp {
         if let Some(m) = set_mode {
             self.set_theme_mode(ctx, m);
         }
+        if let Some(pr) = set_preset {
+            self.set_palette_preset(ctx, pr);
+        }
+        if let Some(mat) = set_backdrop {
+            self.set_mica_backdrop(ctx, mat);
+        }
+        if do_open_cmd {
+            self.command_palette.open = true;
+            self.command_palette.query.clear();
+            self.command_palette.focus_input = true;
+        }
+        if do_open_diag {
+            self.diagnostics_open = true;
+        }
+        if do_open_sigs {
+            self.signature_pad.open = true;
+        }
+        if do_check_updates {
+            self.status_msg = "Checking GitHub Releases for updates...".into();
+            self.update_worker.check_now();
+        }
+        if do_export_annotated {
+            self.export_annotated_pages_active_tab();
+        }
+        if do_flatten {
+            self.flatten_annotations_active_tab();
+        }
+        if do_strip_meta {
+            self.strip_metadata_active_tab();
+        }
         if do_welcome {
             self.open_welcome_guide();
         }
@@ -2526,7 +3363,10 @@ impl PdfReaderApp {
     }
 }
 
-/// Renders one page card inside either Single-Page, Two-Page Spread, or Split-Screen Compare viewport!
+/// Renders one page card inside Single-Page, Two-Page Spread, or Split-Screen Compare viewport!
+/// Uses DirectX/wgpu WGSL GPU shader (#2, #8), High-Zoom Tiled Rendering (#3), Soft Elevation
+/// Shadows (#22), AcroForm Fields (#13), and Collapsible Sticky Notes (#16).
+/// Returns `(is_center, page_rect)`.
 #[allow(clippy::too_many_arguments)]
 fn render_one_page_widget(
     ctx: &egui::Context,
@@ -2540,6 +3380,8 @@ fn render_one_page_widget(
     active_tool: Tool,
     prefs: &AppPrefs,
     p: &FluentPalette,
+    gpu_renderer: Option<&SharedGpuRenderer>,
+    frame_gpu_slot: &mut u64,
     worker: &PdfWorker,
     read_aloud_state: &ReadAloudState,
     active_drag: &mut ActiveDrag,
@@ -2550,7 +3392,7 @@ fn render_one_page_widget(
     interactive: bool,
     scroll_target: Option<usize>,
     reader_events: &mut Vec<ReaderEvent>,
-) -> bool {
+) -> (bool, Rect) {
     let (pw, ph) = tab.page_sizes[page_idx];
     let (disp_w, disp_h) = if tab.rotation_deg % 180 == 90 {
         (ph, pw)
@@ -2558,7 +3400,6 @@ fn render_one_page_widget(
         (pw, ph)
     };
 
-    // Smart Margin Auto-Crop (#8): trims blank borders visually while keeping pointer/annotation math 100% aligned!
     let crop_uv = if trim_margins {
         tab.page_crops.get(&page_idx).copied().unwrap_or([0.0, 0.0, 1.0, 1.0])
     } else {
@@ -2576,7 +3417,7 @@ fn render_one_page_widget(
     }
 
     if !ui.is_rect_visible(rect) {
-        return false;
+        return (false, rect);
     }
 
     let is_center = {
@@ -2588,14 +3429,13 @@ fn render_one_page_widget(
         && !tab.in_flight_chars.contains(&page_idx)
         && !tab.ocr_in_flight.contains(&page_idx);
     let want_links = !tab.page_links.contains_key(&page_idx) && !tab.in_flight_links.contains(&page_idx);
+    let want_forms = !tab.page_forms.contains_key(&page_idx) && !tab.in_flight_forms.contains(&page_idx);
     let want_crop = !tab.page_crops.contains_key(&page_idx);
 
-    let painter = ui.painter_at(rect.expand(12.0));
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, 4.0)),
-        CornerRadius::same(4),
-        Color32::from_black_alpha(if p.is_dark { 80 } else { 30 }),
-    );
+    let painter = ui.painter_at(rect.expand(14.0));
+    // Soft multi-layer Windows 11 Fluent ambient elevation shadow (#22)!
+    paint_page_elevation_shadow(&painter, rect, p.is_dark);
+
     let paper_bg = match tint_mode {
         PageTintMode::DarkInverted => Color32::from_rgb(28, 28, 30),
         PageTintMode::Sepia { .. } => Color32::from_rgb(246, 237, 217),
@@ -2603,29 +3443,16 @@ fn render_one_page_widget(
     };
     painter.rect_filled(rect, CornerRadius::same(3), paper_bg);
 
-    // Full uncropped render width in physical pixels so cropped pages stay razor sharp!
-    let full_px = (disp_w * scale * ppp).clamp(180.0, 3200.0) as u32;
-    let width_bucket = ((full_px + 63) / 64) * 64;
-    let key = PageRenderKey {
-        page_index: page_idx,
-        width_bucket,
-        rotation: tab.rotation_deg,
-        tint_mode,
-        annot_rev: tab.annot_rev,
-    };
-
-    if !tab.page_textures.contains(&key)
-        && !tab.in_flight_renders.contains(&key)
-        && *queued_renders < 4
-    {
-        let hidden_native: Vec<usize> = tab
-            .annotations
-            .iter()
-            .filter(|a| a.page_index == page_idx && a.is_deleted)
-            .filter_map(|a| a.native_annot_index)
-            .collect();
-        let mult_hls: Vec<MultiplyHighlight> = tab
-            .annotations
+    let hidden_native: Vec<usize> = tab
+        .annotations
+        .iter()
+        .filter(|a| a.page_index == page_idx && a.is_deleted)
+        .filter_map(|a| a.native_annot_index)
+        .collect();
+    let mult_hls: Vec<MultiplyHighlight> = if prefs.hide_all_annotations {
+        Vec::new()
+    } else {
+        tab.annotations
             .iter()
             .filter(|a| a.page_index == page_idx && !a.is_deleted)
             .filter_map(|a| match &a.kind {
@@ -2643,45 +3470,245 @@ fn render_one_page_widget(
                 }),
                 _ => None,
             })
-            .collect();
-        tab.in_flight_renders.insert(key.clone());
-        if want_chars {
-            tab.in_flight_chars.insert(page_idx);
-        }
-        if want_links {
-            tab.in_flight_links.insert(page_idx);
-        }
-        worker.send(WorkerCmd::RenderPage {
-            tab_id: tab.tab_id,
-            key: key.clone(),
-            hidden_native_annots: hidden_native,
-            multiply_highlights: mult_hls,
-            want_chars,
-            want_links,
-            want_crop,
-            is_prefetch: false,
-        });
-        *queued_renders += 1;
-    } else if want_chars {
-        tab.in_flight_chars.insert(page_idx);
-        worker.send(WorkerCmd::ExtractChars {
+            .collect()
+    };
+
+    let desired_full_px = (disp_w * scale * ppp).clamp(180.0, 6400.0) as u32;
+    let use_tiling = gpu_renderer.is_some() && desired_full_px > 2100;
+    // Cap full-page base bitmap at 2048px when tiling kicks in so VRAM stays tiny (#3)!
+    let base_px = desired_full_px.min(if use_tiling { 1600 } else { 2200 });
+    let width_bucket = ((base_px + 63) / 64) * 64;
+    let render_gen = worker.current_render_generation();
+
+    let bitmap_has_baked_highlights;
+
+    if let Some(gpu_arc) = gpu_renderer {
+        // GPU SHADER PATH (#2, #3, #8):
+        // Base page is ALWAYS rendered clean Light ONCE (reused at 120 FPS across Light / Sepia / Dark!).
+        let base_key = PageRenderKey {
+            page_index: page_idx,
+            width_bucket,
+            rotation: tab.rotation_deg,
+            tint_mode: PageTintMode::Light,
+            annot_rev: if hidden_native.is_empty() { 0 } else { tab.annot_rev },
+        };
+        let gpu_base_key = GpuTexKey {
             tab_id: tab.tab_id,
             page_index: page_idx,
-        });
-    }
+            width_bucket,
+            rotation: tab.rotation_deg,
+            tile: None,
+            annot_rev: base_key.annot_rev,
+        };
+        let gpu_hl_key = if !mult_hls.is_empty() {
+            Some(GpuHlKey {
+                tab_id: tab.tab_id,
+                page_index: page_idx,
+                rotation: tab.rotation_deg,
+                annot_rev: tab.annot_rev,
+            })
+        } else {
+            None
+        };
 
-    let exact_ready = tab.page_textures.contains(&key);
-    if let Some(tex) = tab
-        .page_textures
-        .get(&key)
-        .or_else(|| tab.fallback_textures.get(&page_idx))
-    {
-        painter.image(
-            tex.id(),
-            rect,
-            Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
-            Color32::WHITE,
-        );
+        let (has_base, fallback_key, has_hl) = gpu_arc
+            .lock()
+            .map(|g| {
+                let hb = g.has_page(&gpu_base_key);
+                let fb = if hb {
+                    None
+                } else {
+                    g.find_fallback_key(tab.tab_id, page_idx, tab.rotation_deg)
+                };
+                let hhl = gpu_hl_key.as_ref().is_some_and(|hk| g.has_highlight(hk));
+                (hb, fb, hhl)
+            })
+            .unwrap_or((false, None, false));
+
+        if !has_base && !tab.in_flight_renders.contains(&base_key) && *queued_renders < 4 {
+            tab.in_flight_renders.insert(base_key.clone());
+            if want_chars {
+                tab.in_flight_chars.insert(page_idx);
+            }
+            if want_links {
+                tab.in_flight_links.insert(page_idx);
+            }
+            if want_forms {
+                tab.in_flight_forms.insert(page_idx);
+            }
+            worker.send(WorkerCmd::RenderPage {
+                tab_id: tab.tab_id,
+                key: base_key,
+                gen: render_gen,
+                hidden_native_annots: hidden_native.clone(),
+                multiply_highlights: Vec::new(), // Highlights handled by GPU SDF shader!
+                want_chars,
+                want_links,
+                want_forms,
+                want_crop,
+                is_prefetch: false,
+            });
+            *queued_renders += 1;
+        } else if want_chars {
+            tab.in_flight_chars.insert(page_idx);
+            worker.send(WorkerCmd::ExtractChars {
+                tab_id: tab.tab_id,
+                page_index: page_idx,
+            });
+        }
+
+        // Request pure SDF highlight mask when highlights exist on this page (#8)
+        if !mult_hls.is_empty()
+            && !has_hl
+            && !tab.in_flight_hl_masks.contains(&(page_idx, tab.annot_rev))
+        {
+            let mask_w = width_bucket.clamp(480, 1280) as usize;
+            let mask_h = ((mask_w as f32) * (disp_h / disp_w.max(1.0))).round().max(1.0) as usize;
+            tab.in_flight_hl_masks.insert((page_idx, tab.annot_rev));
+            worker.send(WorkerCmd::BuildHighlightMask {
+                tab_id: tab.tab_id,
+                page_index: page_idx,
+                rotation: tab.rotation_deg,
+                annot_rev: tab.annot_rev,
+                page_w: pw,
+                page_h: ph,
+                width: mask_w,
+                height: mask_h,
+                highlights: mult_hls,
+            });
+        }
+        bitmap_has_baked_highlights = has_hl;
+
+        // Draw base page (or progressive low-res fallback while crisp tiles stream in #9!)
+        let active_draw_key = if has_base {
+            Some(gpu_base_key)
+        } else {
+            fallback_key
+        };
+        if let Some(dk) = active_draw_key {
+            *frame_gpu_slot += 1;
+            paint_gpu_pdf_rect(
+                &painter,
+                rect,
+                [u0, v0, u1, v1],
+                *frame_gpu_slot,
+                dk,
+                if has_hl { gpu_hl_key.clone() } else { None },
+                tint_mode,
+            );
+        }
+
+        // High-Zoom Tiled Viewport Rendering (#3): crisp tiles ONLY for visible screen area (>180% zoom)!
+        if use_tiling {
+            let grid: u16 = if desired_full_px > 3600 { 3 } else { 2 };
+            let tile_full_w = ((desired_full_px + 127) / 128) * 128;
+            let clip_r = ui.clip_rect();
+            let full_w_screen = disp_w * scale;
+            let full_h_screen = disp_h * scale;
+            let full_left = rect.left() - u0 * full_w_screen;
+            let full_top = rect.top() - v0 * full_h_screen;
+
+            for row in 0..grid {
+                for col in 0..grid {
+                    let t_left = full_left + (col as f32 / grid as f32) * full_w_screen;
+                    let t_right = full_left + ((col + 1) as f32 / grid as f32) * full_w_screen;
+                    let t_top = full_top + (row as f32 / grid as f32) * full_h_screen;
+                    let t_bot = full_top + ((row + 1) as f32 / grid as f32) * full_h_screen;
+                    let tile_screen = Rect::from_min_max(Pos2::new(t_left, t_top), Pos2::new(t_right, t_bot));
+                    let vis_tile = tile_screen.intersect(rect).intersect(clip_r);
+                    if vis_tile.width() < 2.0 || vis_tile.height() < 2.0 {
+                        continue;
+                    }
+                    let tkey = TileRenderKey {
+                        page_index: page_idx,
+                        full_width_px: tile_full_w,
+                        rotation: tab.rotation_deg,
+                        tile: (col, row, grid, grid),
+                        annot_rev: if hidden_native.is_empty() { 0 } else { tab.annot_rev },
+                    };
+                    let gpu_tkey = GpuTexKey {
+                        tab_id: tab.tab_id,
+                        page_index: page_idx,
+                        width_bucket: tile_full_w,
+                        rotation: tab.rotation_deg,
+                        tile: Some((col, row, grid, grid)),
+                        annot_rev: tkey.annot_rev,
+                    };
+                    let has_tile = gpu_arc.lock().map(|g| g.has_page(&gpu_tkey)).unwrap_or(false);
+                    if has_tile {
+                        *frame_gpu_slot += 1;
+                        paint_gpu_pdf_rect(
+                            &painter.with_clip_rect(rect),
+                            tile_screen,
+                            [0.0, 0.0, 1.0, 1.0],
+                            *frame_gpu_slot,
+                            gpu_tkey,
+                            None, // Base pass already draws highlights; for crisp high-zoom tiles, keep clean!
+                            tint_mode,
+                        );
+                    } else if !tab.in_flight_tiles.contains(&tkey) && *queued_renders < 6 {
+                        tab.in_flight_tiles.insert(tkey.clone());
+                        worker.send(WorkerCmd::RenderTile {
+                            tab_id: tab.tab_id,
+                            key: tkey,
+                            gen: render_gen,
+                            hidden_native_annots: hidden_native.clone(),
+                        });
+                        *queued_renders += 1;
+                    }
+                }
+            }
+        }
+    } else {
+        // Software fallback path (headless / non-wgpu)
+        let key = PageRenderKey {
+            page_index: page_idx,
+            width_bucket,
+            rotation: tab.rotation_deg,
+            tint_mode,
+            annot_rev: tab.annot_rev,
+        };
+        if !tab.page_textures.contains(&key)
+            && !tab.in_flight_renders.contains(&key)
+            && *queued_renders < 4
+        {
+            tab.in_flight_renders.insert(key.clone());
+            if want_chars {
+                tab.in_flight_chars.insert(page_idx);
+            }
+            if want_links {
+                tab.in_flight_links.insert(page_idx);
+            }
+            if want_forms {
+                tab.in_flight_forms.insert(page_idx);
+            }
+            worker.send(WorkerCmd::RenderPage {
+                tab_id: tab.tab_id,
+                key: key.clone(),
+                gen: render_gen,
+                hidden_native_annots: hidden_native,
+                multiply_highlights: mult_hls,
+                want_chars,
+                want_links,
+                want_forms,
+                want_crop,
+                is_prefetch: false,
+            });
+            *queued_renders += 1;
+        }
+        bitmap_has_baked_highlights = tab.page_textures.contains(&key);
+        if let Some(tex) = tab
+            .page_textures
+            .get(&key)
+            .or_else(|| tab.fallback_textures.get(&page_idx))
+        {
+            painter.image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
+                Color32::WHITE,
+            );
+        }
     }
 
     // Virtual full-page origin accounts cleanly for margin crop offset
@@ -2725,11 +3752,49 @@ fn render_one_page_widget(
         if interactive { active_drag } else { &ActiveDrag::None },
         if interactive { active_tool } else { Tool::Select },
         prefs,
-        exact_ready,
+        bitmap_has_baked_highlights,
         &mut tab.image_textures,
     );
 
     if interactive {
+        // Interactive AcroForm Fields Overlay (#13)
+        if active_tool == Tool::Select {
+            if let Some(fields) = tab.page_forms.get_mut(&page_idx) {
+                if !fields.is_empty() {
+                    draw_page_form_fields(
+                        ctx,
+                        full_origin,
+                        scale,
+                        pw,
+                        ph,
+                        tab.rotation_deg,
+                        page_idx,
+                        fields,
+                        &mut tab.dirty,
+                        p,
+                        reader_events,
+                    );
+                }
+            }
+        }
+
+        // Collapsible Inline-Editable Sticky Notes (#16)
+        if !prefs.hide_all_annotations {
+            draw_expanded_sticky_notes(
+                ctx,
+                full_origin,
+                scale,
+                pw,
+                ph,
+                tab.rotation_deg,
+                page_idx,
+                &mut tab.annotations,
+                &mut tab.dirty,
+                p,
+                reader_events,
+            );
+        }
+
         if let Some(sel) = &tab.text_selection {
             if sel.page == page_idx {
                 draw_text_selection_pill(
@@ -2793,31 +3858,243 @@ fn render_one_page_widget(
         }
     }
 
-    is_center
+    (is_center, rect)
 }
 
 impl eframe::App for PdfReaderApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(ref gpu) = self.gpu_renderer {
+            if let Ok(mut g) = gpu.lock() {
+                g.clear_frame_slots();
+            }
+        }
+        let mut frame_gpu_slot: u64 = 0;
+
         self.poll_worker_replies(ctx);
         self.poll_ocr_and_tts();
         self.poll_live_file_changes();
         self.poll_auto_system_theme(ctx);
+        self.poll_power_and_ipc();
         self.poll_recovery_and_session();
         if self.study_timer.tick(ctx) {
             self.status_msg = "Study timer complete! Take a short break.".into();
         }
+
+        // Step silky spring-physics zoom on active tab (#23), requesting repaint ONLY while animating (#10 0% idle CPU!)
+        let dt = ctx.input(|i| i.unstable_dt).clamp(0.004, 0.05);
+        let anim_on = self.prefs.smooth_animations && self.os_animations;
+        if !self.on_home && self.active_tab < self.tabs.len() {
+            let tab = &mut self.tabs[self.active_tab];
+            if tab.zoom_spring.step(dt, 18.0, anim_on) {
+                ctx.request_repaint();
+            }
+        }
+
         self.handle_global_shortcuts_and_pinch(ctx);
-        handle_borderless_window_resize(ctx, self.fullscreen);
+        handle_borderless_window_resize(ctx, self.fullscreen || self.zen_mode);
 
         if !self.on_home && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.reload_active_live_file();
         }
 
-        let p = FluentPalette::for_theme(self.prefs.theme);
+        let p = self.current_palette();
         self.draw_password_modal(ctx, &p);
+
+        // Save-Conflict Modal (#4): protects both user edits and external disk changes!
+        if let Some((_cid, cpath)) = self.disk_conflict_modal.clone() {
+            let mut choice: Option<u8> = None;
+            egui::Window::new("External Disk Change Detected")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "'{}' was modified by another app while you had unsaved annotations.",
+                            cpath.file_name().map(|s| s.to_string_lossy()).unwrap_or_default()
+                        ))
+                        .strong(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Save As Copy (Safe)").color(p.accent_text))
+                                    .fill(p.accent)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(6)),
+                            )
+                            .clicked()
+                        {
+                            choice = Some(1);
+                        }
+                        if ui.button("Overwrite Disk File").clicked() {
+                            choice = Some(2);
+                        }
+                        if ui.button("Reload Disk Version").clicked() {
+                            choice = Some(3);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            choice = Some(0);
+                        }
+                    });
+                });
+            if let Some(c) = choice {
+                self.disk_conflict_modal = None;
+                match c {
+                    1 => self.save_active_tab_force(true),
+                    2 => self.save_active_tab_force(false),
+                    3 => self.reload_active_live_file(),
+                    _ => {}
+                }
+            }
+        }
 
         if draw_shortcuts_editor_window(ctx, &mut self.shortcuts_editor_open, &mut self.prefs, &p) {
             self.library.save_prefs(&self.prefs);
+        }
+
+        // Diagnostics & Health Check Modal (#7)
+        if self.diagnostics_open {
+            let (gpu_info, vram_used, vram_budget) = self
+                .gpu_renderer
+                .as_ref()
+                .and_then(|g| {
+                    g.lock().ok().map(|s| {
+                        let (u, b) = s.vram_stats();
+                        (s.adapter_summary().to_string(), u, b)
+                    })
+                })
+                .unwrap_or_else(|| ("CPU Software Fallback".into(), 0, self.hw_profile.vram_budget_bytes));
+            let (ocr_files, ocr_bytes) = self.ocr_disk_cache.stats();
+            let diag_act = draw_diagnostics_window(
+                ctx,
+                &mut self.diagnostics_open,
+                &gpu_info,
+                vram_used,
+                vram_budget,
+                &self.hw_profile.summary(),
+                self.power_status,
+                ocr_files,
+                ocr_bytes,
+                &self.ocr_langs,
+                pen_snapshot().pen_seen_ever,
+                self.tabs.len(),
+                &p,
+            );
+            if let Some(da) = diag_act {
+                match da {
+                    DiagnosticsAction::ClearOcrCache => {
+                        self.ocr_disk_cache.clear_all();
+                        self.status_msg = "Cleared persistent OCR disk cache".into();
+                    }
+                    DiagnosticsAction::OpenLogsFolder => {
+                        reveal_in_explorer(&logs_dir());
+                    }
+                    DiagnosticsAction::CheckUpdatesNow => {
+                        self.status_msg = "Checking GitHub Releases for Rust Pdf updates...".into();
+                        self.update_worker.check_now();
+                    }
+                    DiagnosticsAction::CopyReport(txt) => {
+                        let _ = copy_text_to_clipboard(&txt);
+                        self.status_msg = "Copied diagnostics report to clipboard".into();
+                    }
+                    DiagnosticsAction::ExportReport(txt) => {
+                        if let Some(dest) = rfd::FileDialog::new()
+                            .set_title("Export Rust Pdf Diagnostics")
+                            .set_file_name("rust-pdf-diagnostics.txt")
+                            .add_filter("Text", &["txt"])
+                            .save_file()
+                        {
+                            if std::fs::write(&dest, txt.as_bytes()).is_ok() {
+                                self.status_msg = format!("Exported diagnostics to '{}'", dest.display());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Reusable Handwritten / Image Signature Pad (#13)
+        if let Some(SignatureAction::StampSignature {
+            png_bytes,
+            width_px,
+            height_px,
+        }) = draw_signature_pad_window(ctx, &mut self.signature_pad, &mut self.sig_thumbs, &p)
+        {
+            self.stamp_signature_on_active_page(png_bytes, width_px, height_px);
+        }
+
+        // Inline Define / Translate Popover (#17)
+        draw_define_popover(ctx, &mut self.define_popover, &p);
+
+        // Verified SHA-256 Auto-Updater Banner (#18)
+        if let Some(ua) = draw_update_banner(ctx, &self.update_status, &p) {
+            match ua {
+                UpdateBannerAction::Download {
+                    version,
+                    installer_url,
+                    sha256_url,
+                } => {
+                    self.update_worker
+                        .download_and_verify(version, installer_url, sha256_url);
+                }
+                UpdateBannerAction::Install(path) => {
+                    match launch_downloaded_installer(&path) {
+                        Ok(()) => {
+                            self.persist_session_now();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(e) => self.status_msg = e,
+                    }
+                }
+                UpdateBannerAction::Dismiss => {
+                    self.update_status = UpdateStatus::Idle;
+                }
+            }
+        }
+
+        // Spotlight Command Palette (`Ctrl+K`) (#30)
+        {
+            let has_doc_now = !self.on_home && self.active_tab < self.tabs.len();
+            let (pg_cnt, bms): (usize, Vec<BookmarkEntry>) = if has_doc_now {
+                let t = &self.tabs[self.active_tab];
+                (t.page_sizes.len(), t.bookmarks.clone())
+            } else {
+                (0, Vec::new())
+            };
+            if let Some(pa) = draw_command_palette(
+                ctx,
+                &mut self.command_palette,
+                has_doc_now,
+                pg_cnt,
+                &bms,
+                self.zen_mode,
+                &self.prefs,
+                &p,
+            ) {
+                self.execute_palette_action(ctx, pa);
+            }
+        }
+
+        // Non-blocking Heavy-Operation Progress Toast + Cancel Button (#5)
+        if let Some((ref op_lbl, pct)) = self.active_op_progress.clone() {
+            Area::new(Id::new("win11_op_progress_toast"))
+                .anchor(Align2::CENTER_TOP, Vec2::new(0.0, if self.zen_mode { 14.0 } else { 88.0 }))
+                .order(Order::Foreground)
+                .show(ctx, |ui| {
+                    fluent_acrylic_frame(&p, 12, 12, 7).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(op_lbl).size(12.0).color(p.text_primary));
+                            ui.add(egui::ProgressBar::new(pct.clamp(0.05, 1.0)).desired_width(96.0));
+                            if ui.small_button("Cancel").clicked() {
+                                self.worker.cancel_active_op();
+                                self.status_msg = "Cancelling operation...".into();
+                            }
+                        });
+                    });
+                });
         }
 
         // OS drag-and-drop PDF files
@@ -2867,9 +4144,9 @@ impl eframe::App for PdfReaderApp {
         let mut do_toggle_fullscreen = false;
 
         // =========================================================================
-        // 1. INTEGRATED WINDOWS 11 TITLEBAR + BROWSER TAB STRIP (with Tear-Off!)
+        // 1. INTEGRATED WINDOWS 11 TITLEBAR + BROWSER TAB STRIP (hidden in Zen Mode #21!)
         // =========================================================================
-        if !self.fullscreen {
+        if !self.fullscreen && !self.zen_mode {
             egui::TopBottomPanel::top("win11_integrated_titlebar")
                 .exact_height(40.0)
                 .show_separator_line(false)
@@ -3108,6 +4385,52 @@ impl eframe::App for PdfReaderApp {
             (0, 0, 100, false, false, false, false, false, false)
         };
 
+        // Zen Mode (#21): ultra-thin 2px top progress line + gentle hover reveal pill at top edge
+        if self.zen_mode && has_doc {
+            let screen = ctx.screen_rect();
+            if total_p > 1 {
+                let frac = ((cur_p + 1) as f32 / total_p as f32).clamp(0.0, 1.0);
+                ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::new("zen_prog")))
+                    .rect_filled(
+                        Rect::from_min_size(screen.left_top(), Vec2::new(screen.width() * frac, 2.5)),
+                        CornerRadius::ZERO,
+                        p.accent,
+                    );
+            }
+            let hover_top = ctx
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|hp| hp.y < 38.0);
+            if hover_top {
+                Area::new(Id::new("win11_zen_exit_pill"))
+                    .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 10.0))
+                    .order(Order::Foreground)
+                    .show(ctx, |ui| {
+                        fluent_acrylic_frame(&p, 16, 12, 5).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · Page {} / {}",
+                                        self.tabs[self.active_tab].title,
+                                        cur_p + 1,
+                                        total_p
+                                    ))
+                                    .size(12.0)
+                                    .color(p.text_primary),
+                                );
+                                if ui.small_button("Command (Ctrl+K)").clicked() {
+                                    self.command_palette.open = true;
+                                    self.command_palette.focus_input = true;
+                                }
+                                if ui.small_button("Exit Zen (F10)").clicked() {
+                                    self.zen_mode = false;
+                                }
+                            });
+                        });
+                    });
+            }
+        }
+
+        if !self.zen_mode {
         egui::TopBottomPanel::top("win11_commandbar")
             .exact_height(if touch { 46.0 } else { 40.0 })
             .show_separator_line(false)
@@ -3132,6 +4455,9 @@ impl eframe::App for PdfReaderApp {
                         p.accent,
                     );
                 }
+
+                let wide_bar = cb_rect.width() >= 1220.0;
+                let med_bar = cb_rect.width() >= 1065.0;
 
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -3182,7 +4508,9 @@ impl eframe::App for PdfReaderApp {
                     if toolbar_icon_btn(ui, icons::FORWARD, false, has_doc && can_fwd, &p, touch, "Forward (Alt+Right)").clicked() {
                         do_nav_fwd = true;
                     }
-                    if toolbar_icon_btn(ui, icons::CHEVRON_UP, false, has_doc && cur_p > 0, &p, touch, "Previous page").clicked() {
+                    if med_bar
+                        && toolbar_icon_btn(ui, icons::CHEVRON_UP, false, has_doc && cur_p > 0, &p, touch, "Previous page").clicked()
+                    {
                         let step = if self.prefs.two_page_spread { 2 } else { 1 };
                         let next = cur_p.saturating_sub(step);
                         self.tabs[self.active_tab].jump_to_page(next, false);
@@ -3198,8 +4526,8 @@ impl eframe::App for PdfReaderApp {
                         let jump_resp = ui.add_enabled(
                             has_doc,
                             egui::TextEdit::singleline(buf)
-                                .desired_width(40.0)
-                                .min_size(Vec2::new(40.0, box_h))
+                                .desired_width(38.0)
+                                .min_size(Vec2::new(38.0, box_h))
                                 .horizontal_align(egui::Align::Center),
                         );
                         if has_doc && jump_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -3215,7 +4543,9 @@ impl eframe::App for PdfReaderApp {
                     ui.add_space(2.0);
                     ui.label(RichText::new(format!("of {total_p}")).size(11.5).color(p.text_secondary));
                     ui.add_space(2.0);
-                    if toolbar_icon_btn(ui, icons::CHEVRON_DOWN, false, has_doc && cur_p + 1 < total_p, &p, touch, "Next page").clicked() {
+                    if med_bar
+                        && toolbar_icon_btn(ui, icons::CHEVRON_DOWN, false, has_doc && cur_p + 1 < total_p, &p, touch, "Next page").clicked()
+                    {
                         let step = if self.prefs.two_page_spread { 2 } else { 1 };
                         let next = (cur_p + step).min(total_p.saturating_sub(1));
                         self.tabs[self.active_tab].jump_to_page(next, false);
@@ -3223,40 +4553,42 @@ impl eframe::App for PdfReaderApp {
 
                     commandbar_divider(ui, &p, 20.0);
 
-                    // VIEW: Zoom, Rotate, Two-Page Spread, Smart Margin Auto-Crop
-                    if toolbar_icon_btn(ui, icons::ZOOM_OUT, false, has_doc, &p, touch, "Zoom out (Ctrl+-)").clicked() {
-                        do_zoom_out = true;
-                    }
-                    let z_size = Vec2::new(54.0, if touch { 36.0 } else { 30.0 });
-                    let (z_rect, z_btn) = ui.allocate_exact_size(z_size, if has_doc { Sense::click() } else { Sense::hover() });
-                    if has_doc && z_btn.hovered() {
-                        ui.painter().rect_filled(z_rect, CornerRadius::same(5), p.control_hover);
-                    }
-                    let z_fg = if has_doc { p.text_primary } else { p.text_secondary.gamma_multiply(0.55) };
-                    ui.painter().text(
-                        Pos2::new(z_rect.center().x - 5.0, z_rect.center().y),
-                        Align2::CENTER_CENTER,
-                        format!("{zoom_pct_hdr}%"),
-                        egui::FontId::proportional(11.5),
-                        z_fg,
-                    );
-                    ui.painter().text(
-                        Pos2::new(z_rect.right() - 7.0, z_rect.center().y),
-                        Align2::CENTER_CENTER,
-                        icons::CHEVRON_DOWN,
-                        egui::FontId::new(8.5, egui::FontFamily::Name("FluentIcons".into())),
-                        z_fg,
-                    );
-                    if has_doc && z_btn.on_hover_text("Zoom level & fit options").clicked() {
-                        let anchor = Pos2::new(z_rect.left(), z_rect.bottom() + 4.0);
-                        self.open_flyout = if matches!(self.open_flyout, Some((ToolbarFlyout::Zoom, _))) {
-                            None
-                        } else {
-                            Some((ToolbarFlyout::Zoom, anchor))
-                        };
-                    }
-                    if toolbar_icon_btn(ui, icons::ZOOM_IN, false, has_doc, &p, touch, "Zoom in (Ctrl++)").clicked() {
-                        do_zoom_in = true;
+                    // VIEW: Zoom (when wide enough; also always in Floating Mini-Status Capsule), Rotate, Two-Page, Crop
+                    if med_bar {
+                        if toolbar_icon_btn(ui, icons::ZOOM_OUT, false, has_doc, &p, touch, "Zoom out (Ctrl+-)").clicked() {
+                            do_zoom_out = true;
+                        }
+                        let z_size = Vec2::new(54.0, if touch { 36.0 } else { 30.0 });
+                        let (z_rect, z_btn) = ui.allocate_exact_size(z_size, if has_doc { Sense::click() } else { Sense::hover() });
+                        if has_doc && z_btn.hovered() {
+                            ui.painter().rect_filled(z_rect, CornerRadius::same(5), p.control_hover);
+                        }
+                        let z_fg = if has_doc { p.text_primary } else { p.text_secondary.gamma_multiply(0.55) };
+                        ui.painter().text(
+                            Pos2::new(z_rect.center().x - 5.0, z_rect.center().y),
+                            Align2::CENTER_CENTER,
+                            format!("{zoom_pct_hdr}%"),
+                            egui::FontId::proportional(11.5),
+                            z_fg,
+                        );
+                        ui.painter().text(
+                            Pos2::new(z_rect.right() - 7.0, z_rect.center().y),
+                            Align2::CENTER_CENTER,
+                            icons::CHEVRON_DOWN,
+                            egui::FontId::new(8.5, egui::FontFamily::Name("FluentIcons".into())),
+                            z_fg,
+                        );
+                        if has_doc && z_btn.on_hover_text("Zoom level & fit options").clicked() {
+                            let anchor = Pos2::new(z_rect.left(), z_rect.bottom() + 4.0);
+                            self.open_flyout = if matches!(self.open_flyout, Some((ToolbarFlyout::Zoom, _))) {
+                                None
+                            } else {
+                                Some((ToolbarFlyout::Zoom, anchor))
+                            };
+                        }
+                        if toolbar_icon_btn(ui, icons::ZOOM_IN, false, has_doc, &p, touch, "Zoom in (Ctrl++)").clicked() {
+                            do_zoom_in = true;
+                        }
                     }
                     if toolbar_icon_btn(ui, icons::ROTATE, false, has_doc, &p, touch, "Rotate view 90°").clicked() {
                         do_rotate = true;
@@ -3290,7 +4622,7 @@ impl eframe::App for PdfReaderApp {
 
                     commandbar_divider(ui, &p, 20.0);
 
-                    // ANNOTATIONS: Highlight, Underline, Pen, Shapes, Eraser, Text, Image, Undo, Redo
+                    // ANNOTATIONS: Highlight, Underline, Pen (+ Shapes/Eraser/Text/Image on wide windows; also in bottom bar), Undo, Redo
                     let hl_act = has_doc && matches!(self.active_tool, Tool::Highlight1 | Tool::Highlight2);
                     if toolbar_icon_btn(ui, icons::HIGHLIGHT, hl_act, has_doc, &p, touch, "Highlight (Text-Snap locked / Freehand)").clicked() {
                         self.active_tool = if hl_act { Tool::Select } else { Tool::Highlight1 };
@@ -3333,41 +4665,43 @@ impl eframe::App for PdfReaderApp {
                         };
                     }
 
-                    let shp_act = has_doc && matches!(self.active_tool, Tool::Rectangle | Tool::Ellipse | Tool::Arrow);
-                    if toolbar_icon_btn(ui, icons::SHAPES, shp_act, has_doc, &p, touch, "Rich Shapes (Rect, Circle, Arrow)").clicked() {
-                        self.active_tool = if shp_act { Tool::Select } else { self.last_shape_tool };
-                    }
-                    let shp_dd = toolbar_chevron_btn(ui, has_doc, &p, touch, "Shape style, dashed, fill & opacity");
-                    if shp_dd.clicked() {
-                        let anchor = Pos2::new(shp_dd.rect.left() - 32.0, shp_dd.rect.bottom() + 4.0);
-                        self.open_flyout = if matches!(self.open_flyout, Some((ToolbarFlyout::Shapes, _))) {
-                            None
-                        } else {
-                            Some((ToolbarFlyout::Shapes, anchor))
-                        };
-                    }
+                    if wide_bar {
+                        let shp_act = has_doc && matches!(self.active_tool, Tool::Rectangle | Tool::Ellipse | Tool::Arrow);
+                        if toolbar_icon_btn(ui, icons::SHAPES, shp_act, has_doc, &p, touch, "Rich Shapes (Rect, Circle, Arrow)").clicked() {
+                            self.active_tool = if shp_act { Tool::Select } else { self.last_shape_tool };
+                        }
+                        let shp_dd = toolbar_chevron_btn(ui, has_doc, &p, touch, "Shape style, dashed, fill & opacity");
+                        if shp_dd.clicked() {
+                            let anchor = Pos2::new(shp_dd.rect.left() - 32.0, shp_dd.rect.bottom() + 4.0);
+                            self.open_flyout = if matches!(self.open_flyout, Some((ToolbarFlyout::Shapes, _))) {
+                                None
+                            } else {
+                                Some((ToolbarFlyout::Shapes, anchor))
+                            };
+                        }
 
-                    let er_act = has_doc && self.active_tool == Tool::Eraser;
-                    if toolbar_icon_btn(ui, icons::ERASER, er_act, has_doc, &p, touch, "Eraser").clicked() {
-                        self.active_tool = if er_act { Tool::Select } else { Tool::Eraser };
-                    }
+                        let er_act = has_doc && self.active_tool == Tool::Eraser;
+                        if toolbar_icon_btn(ui, icons::ERASER, er_act, has_doc, &p, touch, "Eraser").clicked() {
+                            self.active_tool = if er_act { Tool::Select } else { Tool::Eraser };
+                        }
 
-                    let tx_act = has_doc && self.active_tool == Tool::WriteText;
-                    if toolbar_icon_btn(ui, icons::TEXT, tx_act, has_doc, &p, touch, "Rich Write on PDF").clicked() {
-                        self.active_tool = if tx_act { Tool::Select } else { Tool::WriteText };
-                    }
-                    let tx_dd = toolbar_chevron_btn(ui, has_doc, &p, touch, "Font, Bold, Italic & Card fill");
-                    if tx_dd.clicked() {
-                        let anchor = Pos2::new(tx_dd.rect.left() - 32.0, tx_dd.rect.bottom() + 4.0);
-                        self.open_flyout = if matches!(self.open_flyout, Some((ToolbarFlyout::Text, _))) {
-                            None
-                        } else {
-                            Some((ToolbarFlyout::Text, anchor))
-                        };
-                    }
+                        let tx_act = has_doc && self.active_tool == Tool::WriteText;
+                        if toolbar_icon_btn(ui, icons::TEXT, tx_act, has_doc, &p, touch, "Rich Write on PDF").clicked() {
+                            self.active_tool = if tx_act { Tool::Select } else { Tool::WriteText };
+                        }
+                        let tx_dd = toolbar_chevron_btn(ui, has_doc, &p, touch, "Font, Bold, Italic & Card fill");
+                        if tx_dd.clicked() {
+                            let anchor = Pos2::new(tx_dd.rect.left() - 32.0, tx_dd.rect.bottom() + 4.0);
+                            self.open_flyout = if matches!(self.open_flyout, Some((ToolbarFlyout::Text, _))) {
+                                None
+                            } else {
+                                Some((ToolbarFlyout::Text, anchor))
+                            };
+                        }
 
-                    if toolbar_icon_btn(ui, icons::IMAGE, false, has_doc, &p, touch, "Paste image (Ctrl+V)").clicked() {
-                        do_paste = true;
+                        if toolbar_icon_btn(ui, icons::IMAGE, false, has_doc, &p, touch, "Paste image (Ctrl+V)").clicked() {
+                            do_paste = true;
+                        }
                     }
                     if toolbar_icon_btn(ui, icons::UNDO, false, has_doc && can_undo, &p, touch, "Undo (Ctrl+Z)").clicked() {
                         do_undo = true;
@@ -3376,11 +4710,11 @@ impl eframe::App for PdfReaderApp {
                         do_redo = true;
                     }
 
-                    // RIGHT: Search, Bookmark, Read Aloud, Split-Screen, Theme, Fullscreen, More
+                    // RIGHT: Command Palette, Search, Bookmark, Read Aloud, Split-Screen, Theme, Fullscreen, More
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
-                        let more_btn = toolbar_icon_btn(ui, icons::MORE, false, true, &p, touch, "More options, OCR, Timer & Shortcuts");
+                        let more_btn = toolbar_icon_btn(ui, icons::MORE, false, true, &p, touch, "More options, Redact, Signatures, OCR & Diagnostics");
                         if more_btn.clicked() {
                             let anchor = Pos2::new(more_btn.rect.right() - 258.0, more_btn.rect.bottom() + 4.0);
                             self.open_flyout = if matches!(self.open_flyout, Some((ToolbarFlyout::More, _))) {
@@ -3405,7 +4739,7 @@ impl eframe::App for PdfReaderApp {
                             true,
                             &p,
                             touch,
-                            "Reading Theme: click for Light/Sepia/Dark/Auto · right-click to quick-cycle",
+                            "Reading Theme, Mica Material & Palette: click to configure · right-click to cycle",
                         );
                         if theme_btn.clicked() {
                             let anchor = Pos2::new(theme_btn.rect.right() - 220.0, theme_btn.rect.bottom() + 4.0);
@@ -3417,16 +4751,17 @@ impl eframe::App for PdfReaderApp {
                         } else if theme_btn.secondary_clicked() {
                             self.cycle_theme_quick(ctx);
                         }
-                        if toolbar_icon_btn(
-                            ui,
-                            icons::SPLIT_VIEW,
-                            has_doc && self.split_tab.is_some(),
-                            has_doc && self.tabs.len() >= 2,
-                            &p,
-                            touch,
-                            "Split-Screen Compare two open PDFs side-by-side",
-                        )
-                        .clicked()
+                        if (wide_bar || self.tabs.len() >= 2)
+                            && toolbar_icon_btn(
+                                ui,
+                                icons::SPLIT_VIEW,
+                                has_doc && self.split_tab.is_some(),
+                                has_doc && self.tabs.len() >= 2,
+                                &p,
+                                touch,
+                                "Split-Screen Compare two open PDFs side-by-side",
+                            )
+                            .clicked()
                         {
                             do_toggle_split = true;
                         }
@@ -3453,9 +4788,15 @@ impl eframe::App for PdfReaderApp {
                         if toolbar_icon_btn(ui, icons::SEARCH, has_doc && self.search_open, has_doc, &p, touch, "Find in PDF or all open tabs (Ctrl+F)").clicked() {
                             self.search_open = !self.search_open;
                         }
+                        if toolbar_icon_btn(ui, icons::BOLT, self.command_palette.open, true, &p, touch, "Spotlight Command Palette (Ctrl+K)").clicked() {
+                            self.command_palette.open = !self.command_palette.open;
+                            self.command_palette.query.clear();
+                            self.command_palette.focus_input = true;
+                        }
                     });
                 });
             });
+        } // end !self.zen_mode
 
         // Process Top Chrome Actions
         if go_home {
@@ -3611,7 +4952,7 @@ impl eframe::App for PdfReaderApp {
                         &mut self.cover_textures,
                         &mut self.home_search,
                         &mut self.home_ui,
-                        self.prefs.theme,
+                        &p,
                         self.prefs.touch_mode,
                         &self.status_msg,
                     );
@@ -3718,11 +5059,61 @@ impl eframe::App for PdfReaderApp {
             }
         }
 
-        // Top-Right Floating Acrylic Find Bar (supports Current Tab OR Search All Open Tabs #6!)
+        // Pending Permanent Redactions Banner (#14)
+        let pending_redactions_cnt = self.tabs[self.active_tab]
+            .annotations
+            .iter()
+            .filter(|a| !a.is_deleted && matches!(a.kind, AnnotationKind::Redaction { applied: false, .. }))
+            .count();
+        if pending_redactions_cnt > 0 && !self.zen_mode {
+            let mut apply_now = false;
+            let mut clear_reds = false;
+            egui::TopBottomPanel::top("win11_redaction_banner")
+                .exact_height(36.0)
+                .frame(egui::Frame::NONE.fill(p.danger.gamma_multiply(0.16)).inner_margin(Margin::symmetric(14, 6)))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(icon_text(icons::REDACT, 13.5, p.danger));
+                        ui.label(
+                            RichText::new(format!(
+                                "{pending_redactions_cnt} redaction box(es) marked — apply to permanently strip underlying PDF text."
+                            ))
+                            .size(12.0)
+                            .strong()
+                            .color(p.text_primary),
+                        );
+                        ui.add_space(8.0);
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Apply Redactions Permanently").size(11.5).color(Color32::WHITE))
+                                    .fill(p.danger)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(6)),
+                            )
+                            .clicked()
+                        {
+                            apply_now = true;
+                        }
+                        if ui.small_button("Clear Marks").clicked() {
+                            clear_reds = true;
+                        }
+                    });
+                });
+            if apply_now {
+                self.apply_pending_redactions_active_tab();
+            } else if clear_reds {
+                let tab = &mut self.tabs[self.active_tab];
+                tab.annotations.retain(|a| !matches!(a.kind, AnnotationKind::Redaction { applied: false, .. }));
+                self.status_msg = "Cleared pending redaction marks".into();
+            }
+        }
+
+        // Top-Right Floating Acrylic Find Bar (Streaming Search + Case/WholeWord/Regex + Match Snippets #12!)
         let mut jump_to_tab_hit: Option<(usize, usize)> = None;
+        let mut jump_to_hit_idx: Option<usize> = None;
         if self.search_open {
             Area::new(Id::new("win11_floating_find_bar"))
-                .anchor(Align2::RIGHT_TOP, Vec2::new(-22.0, if self.fullscreen { 54.0 } else { 92.0 }))
+                .anchor(Align2::RIGHT_TOP, Vec2::new(-22.0, if self.fullscreen || self.zen_mode { 54.0 } else { 92.0 }))
                 .order(Order::Foreground)
                 .show(ctx, |ui| {
                     fluent_acrylic_frame(&p, 10, 10, 7).show(ui, |ui| {
@@ -3730,14 +5121,44 @@ impl eframe::App for PdfReaderApp {
                             ui.horizontal(|ui| {
                                 let tab = &mut self.tabs[self.active_tab];
                                 let resp = ui.add_sized(
-                                    [196.0, 26.0],
-                                    egui::TextEdit::singleline(&mut tab.search_query).hint_text("Find text..."),
+                                    [186.0, 26.0],
+                                    egui::TextEdit::singleline(&mut tab.search_query).hint_text("Find text or regex..."),
                                 );
                                 if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                                     do_search = true;
                                 }
                                 if ui
-                                    .selectable_label(self.search_all_tabs, "All Tabs")
+                                    .selectable_label(self.search_options.case_sensitive, "Aa")
+                                    .on_hover_text("Match case")
+                                    .clicked()
+                                {
+                                    self.search_options.case_sensitive = !self.search_options.case_sensitive;
+                                    if !tab.search_query.trim().is_empty() {
+                                        do_search = true;
+                                    }
+                                }
+                                if ui
+                                    .selectable_label(self.search_options.whole_word, "W")
+                                    .on_hover_text("Match whole word")
+                                    .clicked()
+                                {
+                                    self.search_options.whole_word = !self.search_options.whole_word;
+                                    if !tab.search_query.trim().is_empty() {
+                                        do_search = true;
+                                    }
+                                }
+                                if ui
+                                    .selectable_label(self.search_options.use_regex, ".*")
+                                    .on_hover_text("Regular expression search")
+                                    .clicked()
+                                {
+                                    self.search_options.use_regex = !self.search_options.use_regex;
+                                    if !tab.search_query.trim().is_empty() {
+                                        do_search = true;
+                                    }
+                                }
+                                if ui
+                                    .selectable_label(self.search_all_tabs, "All")
                                     .on_hover_text("Search across every open PDF tab")
                                     .clicked()
                                 {
@@ -3747,7 +5168,9 @@ impl eframe::App for PdfReaderApp {
                                     }
                                 }
                                 let n = tab.search_hits.len();
-                                let count_txt = if n == 0 {
+                                let count_txt = if tab.search_running {
+                                    format!("{n}…")
+                                } else if n == 0 {
                                     "0/0".to_string()
                                 } else {
                                     format!("{}/{}", tab.search_cursor + 1, n)
@@ -3770,6 +5193,22 @@ impl eframe::App for PdfReaderApp {
                                     self.search_open = false;
                                 }
                             });
+
+                            // Clickable match snippet preview list (#12)!
+                            let hits_len = self.tabs[self.active_tab].search_hits.len();
+                            if hits_len > 0 {
+                                ui.add_space(4.0);
+                                ui.separator();
+                                egui::ScrollArea::vertical().max_height(132.0).show(ui, |ui| {
+                                    let cur_c = self.tabs[self.active_tab].search_cursor;
+                                    for (hi, h) in self.tabs[self.active_tab].search_hits.iter().take(40).enumerate() {
+                                        let label = format!("p.{}  {}", h.page_index + 1, h.snippet);
+                                        if ui.selectable_label(hi == cur_c, RichText::new(label).size(11.5)).clicked() {
+                                            jump_to_hit_idx = Some(hi);
+                                        }
+                                    }
+                                });
+                            }
 
                             if self.search_all_tabs && self.tabs.len() > 1 {
                                 let tab_summaries: Vec<(usize, String, usize, Option<usize>)> = self
@@ -3807,6 +5246,14 @@ impl eframe::App for PdfReaderApp {
                     });
                 });
         }
+        if let Some(hi) = jump_to_hit_idx {
+            let tab = &mut self.tabs[self.active_tab];
+            if hi < tab.search_hits.len() {
+                tab.search_cursor = hi;
+                let pg = tab.search_hits[hi].page_index;
+                tab.jump_to_page(pg, true);
+            }
+        }
         if let Some((tidx, pg)) = jump_to_tab_hit {
             if tidx < self.tabs.len() {
                 self.active_tab = tidx;
@@ -3817,9 +5264,9 @@ impl eframe::App for PdfReaderApp {
             self.run_active_search();
         }
 
-        // Resizable Windows 11 Contents / Pages Organizer / Notes Summary / Info Side Pane
+        // Resizable Windows 11 Contents / Pages Organizer / Notes Summary / Info Side Pane (hidden in Zen Mode!)
         let prev_w = self.prefs.sidebar_width;
-        let sidebar_action = {
+        let sidebar_action = if !self.zen_mode {
             let tab = &self.tabs[self.active_tab];
             draw_sidebar_panel(
                 ctx,
@@ -3832,10 +5279,14 @@ impl eframe::App for PdfReaderApp {
                 tab.page_sizes.len(),
                 tab.current_page,
                 &tab.security,
+                &tab.signatures,
+                self.prefs.hide_all_annotations,
                 &tab.thumb_textures,
-                self.prefs.theme,
+                &p,
                 self.prefs.touch_mode,
             )
+        } else {
+            None
         };
         if (self.prefs.sidebar_width - prev_w).abs() > 1.0 {
             self.library.save_prefs(&self.prefs);
@@ -3920,6 +5371,25 @@ impl eframe::App for PdfReaderApp {
                 }
                 SidebarAction::ExportNotesMarkdown => {
                     self.export_notes_markdown();
+                }
+                SidebarAction::ExportAnnotatedPages => {
+                    self.export_annotated_pages_active_tab();
+                }
+                SidebarAction::FlattenAnnotations => {
+                    self.flatten_annotations_active_tab();
+                }
+                SidebarAction::ToggleHideAllAnnotations => {
+                    self.prefs.hide_all_annotations = !self.prefs.hide_all_annotations;
+                    self.library.save_prefs(&self.prefs);
+                }
+                SidebarAction::OpenSignaturePad => {
+                    self.signature_pad.open = true;
+                }
+                SidebarAction::ApplyRedactions => {
+                    self.apply_pending_redactions_active_tab();
+                }
+                SidebarAction::StripMetadata => {
+                    self.strip_metadata_active_tab();
                 }
                 SidebarAction::OrganizePages(op) => {
                     let tid = self.tabs[self.active_tab].tab_id;
@@ -4032,7 +5502,7 @@ impl eframe::App for PdfReaderApp {
                             ui.vertical_centered(|ui| {
                                 ui.add_space(12.0);
                                 for pg_idx in 0..stab.page_sizes.len() {
-                                    let is_c = render_one_page_widget(
+                                    let (is_c, _) = render_one_page_widget(
                                         ctx,
                                         ui,
                                         stab,
@@ -4044,6 +5514,8 @@ impl eframe::App for PdfReaderApp {
                                         Tool::Select,
                                         &self.prefs,
                                         &p,
+                                        self.gpu_renderer.as_ref(),
+                                        &mut frame_gpu_slot,
                                         &self.worker,
                                         &self.read_aloud_state,
                                         &mut dummy_drag,
@@ -4079,10 +5551,12 @@ impl eframe::App for PdfReaderApp {
 
         // Primary Central PDF Canvas Viewport
         let mut visible_center_page: Option<usize> = None;
+        let mut central_viewport_rect = ctx.screen_rect();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(p.canvas_bg))
             .show(ctx, |ui| {
-                let avail_w = (ui.available_width() - 44.0).max(260.0);
+                central_viewport_rect = ui.max_rect();
+                let avail_w = (ui.available_width() - 48.0).max(260.0);
                 let ppp = ctx.pixels_per_point();
 
                 let tab = &mut self.tabs[self.active_tab];
@@ -4090,15 +5564,20 @@ impl eframe::App for PdfReaderApp {
                     if let Some((pw, ph)) = tab.page_sizes.get(tab.current_page) {
                         let ref_w = if tab.rotation_deg % 180 == 90 { *ph } else { *pw };
                         let denom = if two_page_spread {
-                            ref_w.max(100.0) * 2.0 + 18.0
+                            ref_w.max(100.0) * 2.0 + 4.0
                         } else {
                             ref_w.max(100.0)
                         };
                         let raw = ((avail_w / denom) * 100.0).clamp(35.0, 220.0);
-                        tab.zoom_percent = (((raw / 5.0).round() as u32) * 5).clamp(35, 220);
+                        let fitted = (((raw / 5.0).round() as u32) * 5).clamp(35, 220);
+                        if fitted != tab.zoom_percent {
+                            tab.zoom_percent = fitted;
+                            tab.zoom_spring.snap(fitted as f32);
+                        }
                     }
                 }
-                let scale = tab.zoom_percent as f32 / 100.0;
+                // Use silky spring-interpolated zoom scale (#23)!
+                let scale = (tab.zoom_spring.value.clamp(25.0, 500.0)) / 100.0;
                 let scroll_target = tab.scroll_to_page.take();
 
                 let mut sa = egui::ScrollArea::both()
@@ -4116,7 +5595,7 @@ impl eframe::App for PdfReaderApp {
                         let n_pages = tab.page_sizes.len();
 
                         if two_page_spread {
-                            // Two-Page Spread Book View (#2a): renders (0,1), (2,3), ... cleanly side-by-side!
+                            // Two-Page Spread Book View with Realistic Book-Spine Gutter (#22)!
                             let mut idx = 0usize;
                             while idx < n_pages {
                                 let pair_has_right = idx + 1 < n_pages;
@@ -4125,15 +5604,15 @@ impl eframe::App for PdfReaderApp {
                                 let total_row_w = if pair_has_right {
                                     let (pw1, ph1) = tab.page_sizes[idx + 1];
                                     let w1 = (if tab.rotation_deg % 180 == 90 { ph1 } else { pw1 }) * scale;
-                                    w0 + w1 + 14.0
+                                    w0 + w1 + 2.0
                                 } else {
                                     w0
                                 };
                                 let left_pad = ((ui.available_width() - total_row_w) * 0.5).max(8.0);
                                 ui.horizontal(|ui| {
                                     ui.add_space(left_pad);
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    if render_one_page_widget(
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    let (c_left, left_rect) = render_one_page_widget(
                                         ctx,
                                         ui,
                                         tab,
@@ -4145,6 +5624,8 @@ impl eframe::App for PdfReaderApp {
                                         active_tool,
                                         &self.prefs,
                                         &p,
+                                        self.gpu_renderer.as_ref(),
+                                        &mut frame_gpu_slot,
                                         &self.worker,
                                         &self.read_aloud_state,
                                         &mut self.active_drag,
@@ -4155,11 +5636,12 @@ impl eframe::App for PdfReaderApp {
                                         true,
                                         scroll_target,
                                         &mut reader_events,
-                                    ) {
+                                    );
+                                    if c_left {
                                         visible_center_page = Some(idx);
                                     }
                                     if pair_has_right {
-                                        if render_one_page_widget(
+                                        let (c_right, right_rect) = render_one_page_widget(
                                             ctx,
                                             ui,
                                             tab,
@@ -4171,6 +5653,8 @@ impl eframe::App for PdfReaderApp {
                                             active_tool,
                                             &self.prefs,
                                             &p,
+                                            self.gpu_renderer.as_ref(),
+                                            &mut frame_gpu_slot,
                                             &self.worker,
                                             &self.read_aloud_state,
                                             &mut self.active_drag,
@@ -4181,10 +5665,12 @@ impl eframe::App for PdfReaderApp {
                                             true,
                                             scroll_target,
                                             &mut reader_events,
-                                        ) && visible_center_page.is_none()
-                                        {
+                                        );
+                                        if c_right && visible_center_page.is_none() {
                                             visible_center_page = Some(idx + 1);
                                         }
+                                        // Curved center book-spine gutter shading (#22)!
+                                        paint_book_spine_gutter(ui.painter(), left_rect, right_rect, p.is_dark);
                                     }
                                 });
                                 ui.add_space(18.0);
@@ -4192,7 +5678,7 @@ impl eframe::App for PdfReaderApp {
                             }
                         } else {
                             for page_idx in 0..n_pages {
-                                if render_one_page_widget(
+                                let (is_c, _) = render_one_page_widget(
                                     ctx,
                                     ui,
                                     tab,
@@ -4204,6 +5690,8 @@ impl eframe::App for PdfReaderApp {
                                     active_tool,
                                     &self.prefs,
                                     &p,
+                                    self.gpu_renderer.as_ref(),
+                                    &mut frame_gpu_slot,
                                     &self.worker,
                                     &self.read_aloud_state,
                                     &mut self.active_drag,
@@ -4214,7 +5702,8 @@ impl eframe::App for PdfReaderApp {
                                     true,
                                     scroll_target,
                                     &mut reader_events,
-                                ) {
+                                );
+                                if is_c {
                                     visible_center_page = Some(page_idx);
                                 }
                                 ui.add_space(18.0);
@@ -4226,74 +5715,100 @@ impl eframe::App for PdfReaderApp {
 
                 tab.scroll_offset = scroll_out.state.offset;
 
-                // Hardware-Adaptive Idle Page Prefetching (#5): scales smoothly with laptop RAM!
-                if queued_renders == 0 && !tab.page_sizes.is_empty() {
+                // Power-Aware + Hardware-Adaptive Idle Page Prefetching (#10)!
+                let (eff_ahead, eff_behind) = self
+                    .hw_profile
+                    .effective_prefetch(self.power_status, self.prefs.battery_saver_throttle);
+                if queued_renders == 0 && (eff_ahead > 0 || eff_behind > 0) && !tab.page_sizes.is_empty() {
                     let cur = tab.current_page;
                     let total = tab.page_sizes.len();
                     let mut candidates: Vec<usize> = Vec::new();
-                    for step in 1..=self.hw_profile.prefetch_ahead {
+                    for step in 1..=eff_ahead {
                         if cur + step < total {
                             candidates.push(cur + step);
                         }
                     }
-                    for step in 1..=self.hw_profile.prefetch_behind {
+                    for step in 1..=eff_behind {
                         if cur >= step {
                             candidates.push(cur - step);
                         }
                     }
                     let mut prefetched_this_frame = 0usize;
+                    let rgen = self.worker.current_render_generation();
+                    let use_gpu = self.gpu_renderer.is_some();
                     for pg_idx in candidates {
                         if prefetched_this_frame >= 2 {
                             break;
                         }
                         let (pw, ph) = tab.page_sizes[pg_idx];
                         let disp_w = if tab.rotation_deg % 180 == 90 { ph } else { pw };
-                        let full_px = (disp_w * scale * ppp).clamp(180.0, 3200.0) as u32;
+                        let full_px = (disp_w * scale * ppp).clamp(180.0, 2048.0) as u32;
                         let width_bucket = ((full_px + 63) / 64) * 64;
+                        let hidden_native: Vec<usize> = tab
+                            .annotations
+                            .iter()
+                            .filter(|a| a.page_index == pg_idx && a.is_deleted)
+                            .filter_map(|a| a.native_annot_index)
+                            .collect();
                         let key = PageRenderKey {
                             page_index: pg_idx,
                             width_bucket,
                             rotation: tab.rotation_deg,
-                            tint_mode,
-                            annot_rev: tab.annot_rev,
+                            tint_mode: if use_gpu { PageTintMode::Light } else { tint_mode },
+                            annot_rev: if use_gpu && hidden_native.is_empty() { 0 } else { tab.annot_rev },
                         };
-                        if !tab.page_textures.contains(&key) && !tab.in_flight_renders.contains(&key) {
-                            let hidden_native: Vec<usize> = tab
-                                .annotations
-                                .iter()
-                                .filter(|a| a.page_index == pg_idx && a.is_deleted)
-                                .filter_map(|a| a.native_annot_index)
-                                .collect();
-                            let mult_hls: Vec<MultiplyHighlight> = tab
-                                .annotations
-                                .iter()
-                                .filter(|a| a.page_index == pg_idx && !a.is_deleted)
-                                .filter_map(|a| match &a.kind {
-                                    AnnotationKind::Highlight { quads, color, .. } => Some(MultiplyHighlight {
-                                        quads: quads.clone(),
-                                        freehand_points: Vec::new(),
-                                        freehand_width: 0.0,
-                                        color: *color,
-                                    }),
-                                    AnnotationKind::FreehandHighlight { points, color, width } => {
-                                        Some(MultiplyHighlight {
-                                            quads: Vec::new(),
-                                            freehand_points: points.clone(),
-                                            freehand_width: *width,
-                                            color: *color,
-                                        })
-                                    }
-                                    _ => None,
+                        let already_cached = if let Some(ref gpu) = self.gpu_renderer {
+                            gpu.lock()
+                                .map(|g| {
+                                    g.has_page(&GpuTexKey {
+                                        tab_id: tab.tab_id,
+                                        page_index: pg_idx,
+                                        width_bucket,
+                                        rotation: tab.rotation_deg,
+                                        tile: None,
+                                        annot_rev: key.annot_rev,
+                                    })
                                 })
-                                .collect();
+                                .unwrap_or(false)
+                        } else {
+                            tab.page_textures.contains(&key)
+                        };
+                        if !already_cached && !tab.in_flight_renders.contains(&key) {
+                            let mult_hls: Vec<MultiplyHighlight> = if use_gpu {
+                                Vec::new()
+                            } else {
+                                tab.annotations
+                                    .iter()
+                                    .filter(|a| a.page_index == pg_idx && !a.is_deleted)
+                                    .filter_map(|a| match &a.kind {
+                                        AnnotationKind::Highlight { quads, color, .. } => Some(MultiplyHighlight {
+                                            quads: quads.clone(),
+                                            freehand_points: Vec::new(),
+                                            freehand_width: 0.0,
+                                            color: *color,
+                                        }),
+                                        AnnotationKind::FreehandHighlight { points, color, width } => {
+                                            Some(MultiplyHighlight {
+                                                quads: Vec::new(),
+                                                freehand_points: points.clone(),
+                                                freehand_width: *width,
+                                                color: *color,
+                                            })
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect()
+                            };
                             tab.in_flight_renders.insert(key.clone());
                             self.worker.send(WorkerCmd::RenderPage {
                                 tab_id: tab.tab_id,
                                 key,
+                                gen: rgen,
                                 hidden_native_annots: hidden_native,
                                 multiply_highlights: mult_hls,
                                 want_chars: !tab.page_chars.contains_key(&pg_idx),
                                 want_links: !tab.page_links.contains_key(&pg_idx),
+                                want_forms: !tab.page_forms.contains_key(&pg_idx),
                                 want_crop: !tab.page_crops.contains_key(&pg_idx),
                                 is_prefetch: true,
                             });
@@ -4302,6 +5817,48 @@ impl eframe::App for PdfReaderApp {
                     }
                 }
             });
+
+        // Minimalist Reading Ruler / Focus Band Overlay (#24)
+        if self.prefs.reading_ruler {
+            draw_reading_ruler_overlay(
+                ctx,
+                central_viewport_rect,
+                &mut self.reading_ruler_y,
+                self.prefs.reading_ruler_height,
+                self.prefs.reading_ruler_dim,
+                &p,
+            );
+        }
+
+        // Slim Overlay Scrollbar with Live Page-Thumbnail Scrubber (#28)
+        if !self.zen_mode && self.split_tab.is_none() {
+            let scrub = {
+                let t = &self.tabs[self.active_tab];
+                draw_thumbnail_scrubber_scrollbar(
+                    ctx,
+                    central_viewport_rect,
+                    t.current_page,
+                    t.page_sizes.len(),
+                    &t.bookmarks,
+                    &t.thumb_textures,
+                    &p,
+                )
+            };
+            if let Some(pg) = scrub.jump_to_page {
+                self.tabs[self.active_tab].jump_to_page(pg, false);
+            }
+            if let Some(pg) = scrub.request_thumb {
+                let t = &mut self.tabs[self.active_tab];
+                if !t.in_flight_thumbs.contains(&pg) {
+                    t.in_flight_thumbs.insert(pg);
+                    self.worker.send(WorkerCmd::RenderThumb {
+                        tab_id: t.tab_id,
+                        page_index: pg,
+                        rotation: t.rotation_deg,
+                    });
+                }
+            }
+        }
 
         if let Some(pg) = visible_center_page {
             let tab = &mut self.tabs[self.active_tab];
@@ -4408,18 +5965,20 @@ impl eframe::App for PdfReaderApp {
             }
         }
 
-        // Floating Quick-Annotation Bar (customizable 1–9 slots + 10-Color/Black & Custom Pickers!)
-        draw_floating_annotation_bar(
-            ctx,
-            self.active_tool,
-            &mut self.prefs,
-            &mut self.palette_open,
-            &mut self.floating_bar_offset,
-            &p,
-            &mut reader_events,
-        );
+        // Floating Quick-Annotation Bar (hidden in Zen Mode #21!)
+        if !self.zen_mode {
+            draw_floating_annotation_bar(
+                ctx,
+                self.active_tool,
+                &mut self.prefs,
+                &mut self.palette_open,
+                &mut self.floating_bar_offset,
+                &p,
+                &mut reader_events,
+            );
+        }
 
-        // XP-Pen / Keyboard ('Q') Radial Quick-Wheel (#4)
+        // XP-Pen / Keyboard ('Q') Radial Quick-Wheel
         draw_radial_quick_wheel(
             ctx,
             &mut self.radial_wheel,
@@ -4429,10 +5988,14 @@ impl eframe::App for PdfReaderApp {
             &mut reader_events,
         );
 
-        // Bottom-Right Floating Zoom Pill
-        let (zoom_pct, fit_mode, ext_changed, total_pages_now, ocr_busy) = {
+        // Tool-Switch Micro-Toast (0.8s glass badge #29)
+        self.tool_toast.draw(ctx, &p);
+
+        // Bottom-Right Floating Glassmorphic Mini-Status Capsule (`Page X / Y · Zoom · FitW · FitP`) (#27)
+        let (cur_pg_now, zoom_pct, fit_mode, ext_changed, total_pages_now, ocr_busy) = {
             let t = &self.tabs[self.active_tab];
             (
+                t.current_page,
                 t.zoom_percent,
                 t.fit_mode,
                 t.external_change_detected,
@@ -4440,16 +6003,28 @@ impl eframe::App for PdfReaderApp {
                 t.ocr_in_flight.contains(&t.current_page),
             )
         };
-        draw_floating_zoom_bar(ctx, zoom_pct, fit_mode, &p, self.prefs.touch_mode, &mut reader_events);
+        if !self.zen_mode {
+            draw_floating_zoom_bar(
+                ctx,
+                cur_pg_now,
+                total_pages_now,
+                zoom_pct,
+                fit_mode,
+                &p,
+                self.prefs.touch_mode,
+                &mut reader_events,
+            );
+        }
 
-        // Bottom-Left Crisp Windows 11 Status / Live File / OCR / Study Timer Pill (clean 10px radius!)
+        // Bottom-Left Sleek Status / Live File / OCR / Battery Saver / Study Timer Capsule (hidden in Zen Mode)
         let mut click_reload_live = false;
         let pen_live = pen_snapshot();
+        if !self.zen_mode {
         Area::new(Id::new("win11_status_pill"))
-            .anchor(Align2::LEFT_BOTTOM, Vec2::new(22.0, -20.0))
+            .anchor(Align2::LEFT_BOTTOM, Vec2::new(22.0, -18.0))
             .order(Order::Foreground)
             .show(ctx, |ui| {
-                fluent_acrylic_frame(&p, 10, 11, 6).show(ui, |ui| {
+                fluent_acrylic_frame(&p, 16, 12, 6).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if ext_changed {
@@ -4494,6 +6069,12 @@ impl eframe::App for PdfReaderApp {
                             ui.label(RichText::new(txt).size(12.0).color(p.text_primary));
                         }
 
+                        if self.prefs.battery_saver_throttle && self.power_status.battery_saver {
+                            commandbar_divider(ui, &p, 16.0);
+                            ui.label(icon_text(icons::BATTERY, 12.0, p.indexed_green))
+                                .on_hover_text("Battery Saver active — background prefetch & OCR paused");
+                        }
+
                         if self.prefs.show_study_timer {
                             commandbar_divider(ui, &p, 16.0);
                             draw_study_timer_inline(ui, &mut self.study_timer, &p);
@@ -4501,6 +6082,7 @@ impl eframe::App for PdfReaderApp {
                     });
                 });
             });
+        }
         if click_reload_live {
             self.reload_active_live_file();
         }
@@ -4520,7 +6102,8 @@ impl eframe::App for PdfReaderApp {
         self.apply_reader_events(reader_events);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
+        log_info("Rust Pdf exiting cleanly");
         self.persist_session_now();
         for tab in &self.tabs {
             if tab.dirty {
@@ -4542,36 +6125,70 @@ fn load_app_icon() -> Option<egui::IconData> {
     })
 }
 
-fn parse_startup_args() -> (Option<PathBuf>, Option<usize>) {
+struct StartupArgs {
+    pdfs: Vec<PathBuf>,
+    page: Option<usize>,
+    new_window: bool,
+    sandbox_probe: Option<PathBuf>,
+}
+
+fn parse_startup_args() -> StartupArgs {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut pdf_path: Option<PathBuf> = None;
-    let mut start_page: Option<usize> = None;
+    let mut out = StartupArgs {
+        pdfs: Vec::new(),
+        page: None,
+        new_window: false,
+        sandbox_probe: None,
+    };
     let mut i = 0;
     while i < args.len() {
+        if args[i] == "--pdf-sandbox-probe" && i + 1 < args.len() {
+            out.sandbox_probe = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+            continue;
+        }
+        if args[i] == "--new-window" {
+            out.new_window = true;
+            i += 1;
+            continue;
+        }
         if args[i] == "--page" && i + 1 < args.len() {
             if let Ok(p) = args[i + 1].parse::<usize>() {
-                start_page = Some(p.saturating_sub(1));
+                out.page = Some(p.saturating_sub(1));
             }
             i += 2;
             continue;
         }
-        if pdf_path.is_none() {
-            let p = PathBuf::from(&args[i]);
-            if p.exists() {
-                pdf_path = Some(p);
-            }
+        let p = PathBuf::from(&args[i]);
+        if p.exists() {
+            out.pdfs.push(p);
         }
         i += 1;
     }
-    (pdf_path, start_page)
+    out
 }
 
 fn main() -> eframe::Result<()> {
+    let startup = parse_startup_args();
+
+    // Isolated subprocess pre-flight PDFium crash sandbox (#1) — exits immediately without GUI!
+    if let Some(probe_path) = startup.sandbox_probe {
+        let code = run_sandbox_probe_child(&probe_path);
+        std::process::exit(code);
+    }
+
+    init_stability_and_logging();
     set_windows_app_user_model_id();
-    let (startup_pdf, startup_page) = parse_startup_args();
+
+    // Single-Instance Windows Named Pipe IPC (#6): forward Explorer multi-file opens to active window!
+    if !startup.new_window && !startup.pdfs.is_empty() {
+        if try_forward_to_existing_instance(&startup.pdfs, startup.page) {
+            return Ok(());
+        }
+    }
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Rust PDF Reader")
+        .with_title("Rust Pdf")
         .with_decorations(false)
         .with_inner_size([1200.0, 680.0])
         .with_min_inner_size([860.0, 520.0])
@@ -4582,13 +6199,15 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport,
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: build_wgpu_configuration(),
         ..Default::default()
     };
 
     eframe::run_native(
-        "Rust PDF Reader",
+        "Rust Pdf",
         native_options,
-        Box::new(move |cc| Ok(Box::new(PdfReaderApp::new(cc, startup_pdf, startup_page)))),
+        Box::new(move |cc| Ok(Box::new(PdfReaderApp::new(cc, startup.pdfs, startup.page)))),
     )
 }
 
@@ -4596,6 +6215,7 @@ fn main() -> eframe::Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::Mutex;
     use crate::models::{
         apply_pressure_curve, compute_text_snap_quads, rotate_pt_fwd, rotate_pt_inv,
         smooth_ink_stroke_weighted, PageNoteTemplate, ShapeKind,
@@ -4606,8 +6226,12 @@ mod tests {
         save_pdf_with_annotations, search_pdf_pages, InspectResult, PageOrganizerOp, PageTintMode,
     };
 
+    /// PDFium's global init/shutdown is not thread-safe across parallel unit tests.
+    static TEST_PDFIUM_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn v20_highlighter_underline_locked_text_snap_ocr_folders_and_organizer() {
+        let _guard = TEST_PDFIUM_LOCK.lock().unwrap();
         let pdfium = bind_pdfium().expect("pdfium.dll must load");
         let tmp_dir = std::env::temp_dir().join("pdf_reader_rust_v20_test");
         let _ = fs::remove_dir_all(&tmp_dir);
@@ -4821,6 +6445,7 @@ mod tests {
             let dark_bmp = render_open_doc_page(&mut doc, 0, 1200, 0, true, &[], &[]).unwrap();
             let ocr_chars = crate::win_ocr_tts::run_win11_ocr(&crate::win_ocr_tts::OcrRequest {
                 tab_id: 1,
+                file_hash: String::new(),
                 page_index: 0,
                 page_w: 612.0,
                 page_h: 792.0,
@@ -4851,6 +6476,169 @@ mod tests {
 
         let hits = search_pdf_pages(&pdfium, &pdf_path, "OCR", &[]).unwrap();
         assert!(!hits.is_empty());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn v30_tiled_render_redaction_flatten_export_regex_ocr_cache_and_updater() {
+        let _guard = TEST_PDFIUM_LOCK.lock().unwrap();
+        use crate::features::{compute_sha256_hex, is_newer_semver, lookup_offline_dictionary};
+        use crate::pdf_engine::{
+            apply_permanent_redactions, export_selected_pages_pdf, flatten_pdf_annotations,
+            render_open_doc_page_tile, render_sdf_highlight_mask, search_open_doc_page_advanced,
+            strip_pdf_metadata,
+        };
+
+        let pdfium = bind_pdfium().expect("pdfium.dll must load");
+        let tmp_dir = std::env::temp_dir().join("rust_pdf_v30_test");
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let pdf_path = tmp_dir.join("v30_guide.pdf");
+        write_welcome_guide_pdf(&pdf_path).unwrap();
+
+        // 1. Tiled high-zoom rendering (#3) allocates ONLY tile-sized bitmaps and renders crisp pixels!
+        {
+            let mut doc = pdfium.load_pdf_from_file(&pdf_path, None).unwrap();
+            let tile = render_open_doc_page_tile(&mut doc, 0, 2400, 0, (0, 0, 2, 2), &[]).unwrap();
+            assert_eq!(tile.width, 1200);
+            assert!(tile.height > 1000 && tile.height < 2000);
+            assert_eq!(tile.rgba.len(), tile.width * tile.height * 4);
+            // Verify actual non-white text pixels were rendered in the top-left tile!
+            assert!(
+                tile.rgba.chunks_exact(4).any(|px| px[0] < 120 && px[1] < 120 && px[2] < 120),
+                "Top-left tile must contain rendered dark text pixels"
+            );
+            // Verify 90/180/270 rotated tile renders succeed cleanly too
+            for rot in [90u16, 180, 270] {
+                let rtile = render_open_doc_page_tile(&mut doc, 0, 1200, rot, (0, 0, 2, 2), &[]).unwrap();
+                assert_eq!(rtile.width, 600);
+            }
+
+            // 2. Pure GPU SDF highlight mask (#8) produces non-empty alpha coverage!
+            let hl = MultiplyHighlight {
+                quads: vec![PdfRect::new(54.0, 50.0, 260.0, 24.0)],
+                freehand_points: Vec::new(),
+                freehand_width: 0.0,
+                color: Rgba::HL_YELLOW,
+            };
+            let mask = render_sdf_highlight_mask(600, 780, 612.0, 792.0, 0, &[hl]);
+            assert!(mask.rgba.chunks_exact(4).any(|px| px[3] > 20));
+
+            // 3. Advanced Regex + Case-Sensitive + Whole-Word Search (#12)!
+            let re_hits = search_open_doc_page_advanced(
+                &doc,
+                0,
+                r"v\d+\.\d+",
+                SearchOptions {
+                    case_sensitive: false,
+                    whole_word: false,
+                    use_regex: true,
+                },
+            );
+            assert!(!re_hits.is_empty(), "Regex search must match v3.0 in guide PDF");
+            let case_miss = search_open_doc_page_advanced(
+                &doc,
+                0,
+                "RUST PDF",
+                SearchOptions {
+                    case_sensitive: true,
+                    whole_word: false,
+                    use_regex: false,
+                },
+            );
+            assert!(case_miss.is_empty(), "Case-sensitive search must respect casing");
+        }
+
+        // 4. Persistent tiny OCR disk cache round-trip (#11)!
+        let cache = OcrDiskCache::open_in(tmp_dir.join("ocr_cache"));
+        let fh = OcrDiskCache::file_fingerprint_hash(&pdf_path);
+        assert_eq!(fh.len(), 16);
+        let sample_chars = vec![CharBox {
+            rect: PdfRect::new(10.0, 20.0, 8.0, 12.0),
+            ch: 'A',
+        }];
+        cache.save(&fh, 0, 0, &sample_chars);
+        let loaded_chars = cache.load(&fh, 0, 0).expect("OCR cache must persist and reload");
+        assert_eq!(loaded_chars.len(), 1);
+        assert_eq!(loaded_chars[0].ch, 'A');
+
+        // 5. Export Annotated/Bookmarked Pages Only (#15)!
+        let study_out = tmp_dir.join("study_only.pdf");
+        let exported = export_selected_pages_pdf(&pdfium, &pdf_path, &study_out, None, &[0, 2], &[]).unwrap();
+        assert_eq!(exported, 2);
+        let study_info = match inspect_pdf(&pdfium, &study_out, None) {
+            InspectResult::Loaded(i) => i,
+            _ => panic!("Exported study PDF must open cleanly"),
+        };
+        assert_eq!(study_info.page_sizes.len(), 2);
+
+        // 6. Flatten Annotations (#15) & Strip Metadata (#14)!
+        let flat_out = tmp_dir.join("flattened.pdf");
+        let flat_n = flatten_pdf_annotations(
+            &pdfium,
+            &pdf_path,
+            &flat_out,
+            None,
+            &[Annotation {
+                id: 500,
+                page_index: 0,
+                native_annot_index: None,
+                is_new: true,
+                is_modified: false,
+                is_deleted: false,
+                kind: AnnotationKind::Callout {
+                    rect: PdfRect::new(120.0, 120.0, 180.0, 44.0),
+                    anchor: PdfPt::new(80.0, 90.0),
+                    text: "Key formula".into(),
+                    color: Rgba::BLUE_PEN,
+                    font_size: 13.0,
+                    bg_color: None,
+                },
+            }],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(flat_n, 3);
+
+        let clean_out = tmp_dir.join("stripped.pdf");
+        assert_eq!(strip_pdf_metadata(&pdfium, &pdf_path, &clean_out, None).unwrap(), 3);
+
+        // 7. True Permanent Redaction (#14) — strips underlying text permanently!
+        let red_path = tmp_dir.join("redacted.pdf");
+        fs::copy(&pdf_path, &red_path).unwrap();
+        let stripped_objs = apply_permanent_redactions(
+            &pdfium,
+            &red_path,
+            &red_path,
+            None,
+            &[(0, PdfRect::new(0.0, 0.0, 612.0, 792.0))],
+        )
+        .unwrap();
+        assert!(stripped_objs > 0, "Permanent redaction must remove underlying page objects");
+        let red_doc = pdfium.load_pdf_from_file(&red_path, None).unwrap();
+        let remaining_txt = red_doc.pages().get(0).unwrap().text().unwrap().all();
+        assert!(
+            remaining_txt.trim().is_empty(),
+            "Redacted text must be 100% unextractable, got: '{remaining_txt}'"
+        );
+
+        // 8. Spring physics (#23), Offline Dictionary (#17), Semver & SHA-256 Auto-Updater (#18)!
+        let mut sp = SpringValue::new(100.0);
+        sp.target = 160.0;
+        assert!(sp.step(0.016, 18.0, true));
+        assert!(sp.value > 100.0 && sp.value < 160.0);
+        assert!(lookup_offline_dictionary("homeostasis").is_some());
+        assert!(is_newer_semver("v3.1.0", "3.0.0"));
+        assert!(!is_newer_semver("v3.0.0", "3.0.0"));
+        assert_eq!(
+            compute_sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            compute_sha256_hex(b"rust-pdf"),
+            "c59aa9d8d39da4a26c2c1cdba2f1c571b177de9c28b1ecf7b822a6c7545bdb65"
+        );
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

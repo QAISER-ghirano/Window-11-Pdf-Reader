@@ -1,16 +1,17 @@
 [package]
 name = "pdf-reader-rust"
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
-description = "Rust PDF Reader — Native Windows 11 Fluent PDF Reader with XP-Pen Stylus, Neural OCR, Underline, Split-Screen & Virtual Folders"
+description = "Rust Pdf v3.0 — Native Windows 11 DirectX/wgpu Fluent PDF Reader with GPU Shaders, Crash-Safe Isolation, Tiled Rendering, Interactive Forms, True Redaction, Mica Chrome & Spotlight Palette"
 
 [[bin]]
 name = "PdfReader"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.31", default-features = true }
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 egui = "0.31"
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
 pdfium-render = { version = "0.8", default-features = false, features = ["pdfium_latest", "image_025"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "bmp", "webp"] }
 arboard = "3.4"
@@ -20,17 +21,29 @@ serde_json = "1.0"
 lru = "0.12"
 dirs = "5.0"
 raw-window-handle = "0.6"
+regex = "1.11"
+sha2 = "0.10"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Input_KeyboardAndMouse",

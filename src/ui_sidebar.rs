@@ -6,7 +6,8 @@ use egui::{
 };
 
 use crate::models::{
-    format_bytes, Annotation, AnnotationKind, AppTheme, BookmarkEntry, PageNoteTemplate, Rgba,
+    format_bytes, Annotation, AnnotationKind, BookmarkEntry, DigitalSignatureSummary,
+    PageNoteTemplate, Rgba,
 };
 use crate::pdf_engine::{PageOrganizerOp, PdfSecurityInfo};
 use crate::win11_style::{icon_text, icons, toolbar_icon_btn, FluentPalette};
@@ -60,6 +61,12 @@ pub enum SidebarAction {
     RequestThumb(usize),
     DeleteAnnotation(u64),
     ExportNotesMarkdown,
+    ExportAnnotatedPages,
+    FlattenAnnotations,
+    ToggleHideAllAnnotations,
+    OpenSignaturePad,
+    ApplyRedactions,
+    StripMetadata,
     OrganizePages(PageOrganizerOp),
     PickMergePdf {
         after_index: usize,
@@ -79,8 +86,10 @@ pub fn draw_sidebar_panel(
     page_count: usize,
     current_page: usize,
     security: &PdfSecurityInfo,
+    signatures: &[DigitalSignatureSummary],
+    hide_all_annotations: bool,
     thumb_textures: &HashMap<usize, TextureHandle>,
-    theme: AppTheme,
+    p: &FluentPalette,
     touch_mode: bool,
 ) -> Option<SidebarAction> {
     if !*is_open {
@@ -88,7 +97,7 @@ pub fn draw_sidebar_panel(
     }
 
     let mut action = None;
-    let p = FluentPalette::for_theme(theme);
+    let p = *p;
 
     let panel_frame = egui::Frame::NONE
         .fill(p.sidebar_bg)
@@ -973,30 +982,193 @@ pub fn draw_sidebar_panel(
                                         );
                                     });
 
+                                // Privacy, Redaction & Study Export Actions (#13, #14, #15)
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new("Privacy, Redaction & Signatures")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                ui.add_space(6.0);
+                                let pending_redactions = annotations
+                                    .iter()
+                                    .filter(|a| !a.is_deleted && matches!(a.kind, AnnotationKind::Redaction { applied: false, .. }))
+                                    .count();
+                                egui::Frame::NONE
+                                    .fill(p.card_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.spacing_mut().item_spacing.y = 6.0;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(format!(
+                                                        "{}  {}",
+                                                        if hide_all_annotations { icons::EYE } else { icons::EYE_OFF },
+                                                        if hide_all_annotations { "Show All Annotations" } else { "Hide All Annotations (Quiz)" }
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(p.text_primary),
+                                                )
+                                                .fill(p.control_bg)
+                                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            action = Some(SidebarAction::ToggleHideAllAnnotations);
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(format!("{}  XP-Pen / Image Signatures...", icons::SIGNATURE))
+                                                        .size(12.0)
+                                                        .color(p.text_primary),
+                                                )
+                                                .fill(p.control_bg)
+                                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            action = Some(SidebarAction::OpenSignaturePad);
+                                        }
+                                        if pending_redactions > 0 {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(format!(
+                                                            "{}  Apply {} Permanent Redaction(s)",
+                                                            icons::REDACT,
+                                                            pending_redactions
+                                                        ))
+                                                        .size(12.0)
+                                                        .color(Color32::WHITE),
+                                                    )
+                                                    .fill(p.danger)
+                                                    .stroke(Stroke::NONE)
+                                                    .corner_radius(CornerRadius::same(6))
+                                                    .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = Some(SidebarAction::ApplyRedactions);
+                                            }
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(format!("{}  Export Annotated/Bookmarked Pages...", icons::EXPORT))
+                                                        .size(12.0)
+                                                        .color(p.text_primary),
+                                                )
+                                                .fill(p.control_bg)
+                                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            action = Some(SidebarAction::ExportAnnotatedPages);
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(format!("{}  Flatten Annotations into Copy...", icons::SAVE_AS))
+                                                        .size(12.0)
+                                                        .color(p.text_primary),
+                                                )
+                                                .fill(p.control_bg)
+                                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            action = Some(SidebarAction::FlattenAnnotations);
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(format!("{}  Strip All PDF Metadata...", icons::SHIELD))
+                                                        .size(12.0)
+                                                        .color(p.text_primary),
+                                                )
+                                                .fill(p.control_bg)
+                                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            action = Some(SidebarAction::StripMetadata);
+                                        }
+                                    });
+
                                 ui.add_space(14.0);
                                 ui.label(
-                                    RichText::new("Digital Signatures")
+                                    RichText::new(format!("Digital Signatures ({})", signatures.len()))
                                         .size(13.5)
                                         .strong()
                                         .color(p.text_primary),
                                 );
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(icon_text(
-                                        if security.is_encrypted { icons::LOCK } else { icons::UNLOCK },
-                                        14.0,
-                                        p.accent,
-                                    ));
-                                    ui.label(
-                                        RichText::new(if security.is_encrypted {
-                                            "Password-protected PDF · Verified via PDFium"
-                                        } else {
-                                            "No encryption · Standard PDF document"
-                                        })
-                                        .size(12.0)
-                                        .color(p.text_secondary),
-                                    );
-                                });
+                                if signatures.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(icon_text(
+                                            if security.is_encrypted { icons::LOCK } else { icons::UNLOCK },
+                                            14.0,
+                                            p.accent,
+                                        ));
+                                        ui.label(
+                                            RichText::new(if security.is_encrypted {
+                                                "Password-protected PDF · No cryptographic signatures"
+                                            } else {
+                                                "No cryptographic signatures embedded"
+                                            })
+                                            .size(12.0)
+                                            .color(p.text_secondary),
+                                        );
+                                    });
+                                } else {
+                                    for sig in signatures {
+                                        egui::Frame::NONE
+                                            .fill(p.card_bg)
+                                            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                            .corner_radius(CornerRadius::same(7))
+                                            .inner_margin(Margin::same(8))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    ui.label(icon_text(icons::SHIELD, 13.0, p.indexed_green));
+                                                    ui.label(
+                                                        RichText::new(format!("Signature #{}", sig.index + 1))
+                                                            .strong()
+                                                            .size(12.0)
+                                                            .color(p.text_primary),
+                                                    );
+                                                });
+                                                ui.label(RichText::new(&sig.reason).size(11.5).color(p.text_primary));
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} · {} · {}",
+                                                        sig.signing_date,
+                                                        sig.permission,
+                                                        format_bytes(sig.byte_len as u64)
+                                                    ))
+                                                    .size(10.5)
+                                                    .color(p.text_secondary),
+                                                );
+                                            });
+                                        ui.add_space(5.0);
+                                    }
+                                }
                             });
                         });
                 }

@@ -13,13 +13,15 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use crate::models::{rotate_pt_inv, CharBox, PdfRect};
+use crate::ocr_cache::OcrDiskCache;
 
 // =========================================================================
-// 1. BACKGROUND WINDOWS 11 NEURAL OCR WORKER (for scanned/image/sparse PDFs!)
+// 1. BACKGROUND WINDOWS 11 NEURAL OCR WORKER (with Persistent 50 MB LRU Cache #11!)
 // =========================================================================
 
 pub struct OcrRequest {
     pub tab_id: u64,
+    pub file_hash: String,
     pub page_index: usize,
     pub page_w: f32,
     pub page_h: f32,
@@ -82,7 +84,21 @@ impl OcrWorker {
                 let Some(req) = queue.pop_back() else {
                     continue;
                 };
-                let chars = run_win11_ocr(&req);
+                // Check persistent tiny on-disk OCR word-box cache first (#11)!
+                let disk_cache = OcrDiskCache::open_default();
+                let chars = if !req.file_hash.is_empty() {
+                    if let Some(cached) = disk_cache.load(&req.file_hash, req.page_index, req.rotation) {
+                        cached
+                    } else {
+                        let fresh = run_win11_ocr(&req);
+                        if !fresh.is_empty() {
+                            disk_cache.save(&req.file_hash, req.page_index, req.rotation, &fresh);
+                        }
+                        fresh
+                    }
+                } else {
+                    run_win11_ocr(&req)
+                };
                 let _ = rep_tx.send(OcrReply {
                     tab_id: req.tab_id,
                     page_index: req.page_index,
@@ -240,6 +256,26 @@ pub fn has_ocr_engine() -> bool {
 #[cfg(all(test, not(windows)))]
 pub fn has_ocr_engine() -> bool {
     false
+}
+
+/// Lists installed Windows 11 Neural OCR language packs for the Diagnostics panel (#7).
+#[cfg(windows)]
+pub fn list_available_ocr_languages() -> Vec<String> {
+    use windows::Media::Ocr::OcrEngine;
+    let mut out = Vec::new();
+    if let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() {
+        for lang in langs {
+            if let Ok(tag) = lang.LanguageTag() {
+                out.push(tag.to_string());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn list_available_ocr_languages() -> Vec<String> {
+    Vec::new()
 }
 
 #[cfg(windows)]

@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "2.0.0",
+    [string]$Version = "3.0.0",
     [string]$OutputDir = (Join-Path $PSScriptRoot "..\release")
 )
 
@@ -29,7 +29,7 @@ if (Test-Path $stagingRoot) {
 New-Item -ItemType Directory -Force -Path (Join-Path $payloadDir "Assets") | Out-Null
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
-Write-Host "[1/4] Building optimized Rust PDF Reader (x64)..."
+Write-Host "[1/4] Building optimized Rust Pdf v$Version (x64 DirectX/wgpu)..."
 Push-Location $repoRoot
 try {
     & cargo build --release
@@ -48,19 +48,19 @@ if (-not (Test-Path $pdfiumDll)) {
     throw "pdfium.dll not found at '$pdfiumDll'."
 }
 
-# Stage clean self-contained Rust payload
-Copy-Item -Force $builtExe (Join-Path $payloadDir "Rust PDF Reader.exe")
+# Stage clean self-contained Rust Pdf payload
+Copy-Item -Force $builtExe (Join-Path $payloadDir "Rust Pdf.exe")
 Copy-Item -Force $pdfiumDll (Join-Path $payloadDir "pdfium.dll")
 Copy-Item -Force $icoPath (Join-Path $payloadDir "Assets\AppIcon.ico")
 
 # Also keep dist\ in sync
 $distDir = Join-Path $repoRoot "dist"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-Copy-Item -Force $builtExe (Join-Path $distDir "Rust PDF Reader.exe")
+Copy-Item -Force $builtExe (Join-Path $distDir "Rust Pdf.exe")
 Copy-Item -Force $pdfiumDll (Join-Path $distDir "pdfium.dll")
 
-Write-Host "[2/4] Compiling standalone Uninstaller (Uninstall Rust PDF Reader.exe)..."
-$uninstallerOut = Join-Path $payloadDir "Uninstall Rust PDF Reader.exe"
+Write-Host "[2/4] Compiling standalone Uninstaller (Uninstall Rust Pdf.exe)..."
+$uninstallerOut = Join-Path $payloadDir "Uninstall Rust Pdf.exe"
 & $cscPath `
     /nologo `
     /optimize+ `
@@ -79,10 +79,10 @@ $uninstallerOut = Join-Path $payloadDir "Uninstall Rust PDF Reader.exe"
     $setupCs
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Failed to compile Uninstall Rust PDF Reader.exe."
+    throw "Failed to compile Uninstall Rust Pdf.exe."
 }
 
-Write-Host "[3/4] Compressing Rust PDF Reader payload..."
+Write-Host "[3/4] Compressing Rust Pdf payload..."
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory(
     $payloadDir,
@@ -93,9 +93,9 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zipMb = [math]::Round((Get-Item $payloadZip).Length / 1MB, 2)
 Write-Host "      Compressed payload size: $zipMb MB"
 
-Write-Host "[4/4] Compiling single-file graphical installer (Rust PDF Reader Setup.exe)..."
+Write-Host "[4/4] Compiling single-file graphical installer (Rust Pdf Setup.exe)..."
 $resolvedOutputDir = (Resolve-Path $OutputDir).Path
-$setupExePath = Join-Path $resolvedOutputDir "Rust PDF Reader Setup.exe"
+$setupExePath = Join-Path $resolvedOutputDir "Rust Pdf Setup.exe"
 
 & $cscPath `
     /nologo `
@@ -116,12 +116,12 @@ $setupExePath = Join-Path $resolvedOutputDir "Rust PDF Reader Setup.exe"
     $setupCs
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Failed to compile Rust PDF Reader Setup.exe."
+    throw "Failed to compile Rust Pdf Setup.exe."
 }
 
 $hash = (Get-FileHash -Path $setupExePath -Algorithm SHA256).Hash.ToLowerInvariant()
 $shaFile = "$setupExePath.sha256"
-Set-Content -Path $shaFile -Value "$hash  Rust PDF Reader Setup.exe" -Encoding ASCII
+Set-Content -Path $shaFile -Value "$hash  Rust Pdf Setup.exe" -Encoding ASCII
 
 Remove-Item $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
 

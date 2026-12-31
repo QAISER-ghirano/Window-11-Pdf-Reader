@@ -20,6 +20,8 @@ pub enum Tool {
     Arrow,
     WriteText,
     StickyNote,
+    Callout,
+    Redact,
 }
 
 impl Tool {
@@ -37,10 +39,12 @@ impl Tool {
             Tool::Arrow => "Arrow",
             Tool::WriteText => "Write on PDF",
             Tool::StickyNote => "Sticky Note",
+            Tool::Callout => "Callout Box",
+            Tool::Redact => "Permanent Redact",
         }
     }
 
-    pub const ALL: [Tool; 12] = [
+    pub const ALL: [Tool; 14] = [
         Tool::Select,
         Tool::Highlight1,
         Tool::Highlight2,
@@ -53,6 +57,8 @@ impl Tool {
         Tool::Arrow,
         Tool::WriteText,
         Tool::StickyNote,
+        Tool::Callout,
+        Tool::Redact,
     ];
 
     pub const DEFAULT_SLOTS: [Tool; 9] = [
@@ -143,6 +149,151 @@ pub enum AppTheme {
     Dark,
     Light,
     Sepia,
+}
+
+/// Curated Fluent palette presets including Live Windows 11 System Accent Sync & True OLED Black (#20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PalettePreset {
+    #[default]
+    SystemAccent,
+    CrystallineTeal,
+    WarmPaper,
+    MidnightSlate,
+    OledBlack,
+}
+
+impl PalettePreset {
+    pub const ALL: [Self; 5] = [
+        Self::SystemAccent,
+        Self::CrystallineTeal,
+        Self::WarmPaper,
+        Self::MidnightSlate,
+        Self::OledBlack,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SystemAccent => "Windows 11 Accent",
+            Self::CrystallineTeal => "Crystalline Teal",
+            Self::WarmPaper => "Warm Paper (Kindle)",
+            Self::MidnightSlate => "Midnight Slate",
+            Self::OledBlack => "True OLED Black",
+        }
+    }
+}
+
+/// Native Windows 11 DWM System Backdrop Material (#19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MicaBackdrop {
+    #[default]
+    MicaAlt,
+    Mica,
+    Acrylic,
+    Off,
+}
+
+impl MicaBackdrop {
+    pub const ALL: [Self; 4] = [Self::MicaAlt, Self::Mica, Self::Acrylic, Self::Off];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MicaAlt => "Mica Alt (Tabbed)",
+            Self::Mica => "Mica",
+            Self::Acrylic => "Acrylic",
+            Self::Off => "Solid",
+        }
+    }
+}
+
+/// Advanced full-text search options (#12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SearchOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub use_regex: bool,
+}
+
+/// Critically damped spring interpolator for silky zoom & smooth scrolling (#23).
+#[derive(Debug, Clone, Copy)]
+pub struct SpringValue {
+    pub value: f32,
+    pub target: f32,
+    pub velocity: f32,
+}
+
+impl SpringValue {
+    pub fn new(initial: f32) -> Self {
+        Self {
+            value: initial,
+            target: initial,
+            velocity: 0.0,
+        }
+    }
+
+    pub fn snap(&mut self, v: f32) {
+        self.value = v;
+        self.target = v;
+        self.velocity = 0.0;
+    }
+
+    /// Steps spring forward by `dt` seconds; returns `true` while still animating.
+    pub fn step(&mut self, dt: f32, stiffness: f32, enabled: bool) -> bool {
+        if !enabled {
+            self.value = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
+        let diff = self.target - self.value;
+        if diff.abs() < 0.08 && self.velocity.abs() < 0.25 {
+            self.value = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
+        let dt = dt.clamp(0.001, 0.05);
+        let omega = stiffness.clamp(8.0, 32.0);
+        // Analytical critically damped spring step (unconditionally stable!)
+        let x = self.value - self.target;
+        let exp = (-omega * dt).exp();
+        let new_x = (x + (self.velocity + omega * x) * dt) * exp;
+        let new_v = (self.velocity - (self.velocity + omega * x) * omega * dt) * exp;
+        self.value = self.target + new_x;
+        self.velocity = new_v;
+        true
+    }
+}
+
+/// Interactive PDF AcroForm field model (#13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FormFieldKind {
+    Text,
+    Checkbox,
+    Radio,
+    ComboBox,
+    ListBox,
+    Signature,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FormFieldInfo {
+    pub page_index: usize,
+    pub annot_index: usize,
+    pub name: String,
+    pub kind: FormFieldKind,
+    pub rect: PdfRect,
+    pub text_value: String,
+    pub checked: bool,
+    pub options: Vec<String>,
+    pub read_only: bool,
+    pub modified: bool,
+}
+
+/// Extracted cryptographic PDF Digital Signature metadata (#13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalSignatureSummary {
+    pub index: usize,
+    pub reason: String,
+    pub signing_date: String,
+    pub permission: String,
+    pub byte_len: usize,
 }
 
 /// User-selected theme preference including Windows 11 Auto Light/Dark Sync & Warm Sepia eye-care.
@@ -476,7 +627,7 @@ pub struct PageLink {
 }
 
 /// Cached character bounding box for Edge-style Text-Snap highlighting, underlining & copy!
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct CharBox {
     pub rect: PdfRect,
     pub ch: char,
@@ -800,6 +951,24 @@ pub enum AnnotationKind {
         pos: PdfPt,
         text: String,
         color: Rgba,
+        #[serde(default)]
+        expanded: bool,
+    },
+    /// Callout Text Box with draggable leader arrow pointing to diagrams/equations (#16).
+    Callout {
+        rect: PdfRect,
+        anchor: PdfPt,
+        text: String,
+        color: Rgba,
+        font_size: f32,
+        #[serde(default)]
+        bg_color: Option<Rgba>,
+    },
+    /// True Permanent Redaction mark — strips underlying text/objects when applied (#14).
+    Redaction {
+        rect: PdfRect,
+        #[serde(default)]
+        applied: bool,
     },
     ImageStamp {
         rect: PdfRect,
@@ -845,8 +1014,10 @@ impl Annotation {
             | AnnotationKind::FreehandUnderline { color, .. }
             | AnnotationKind::Ink { color, .. }
             | AnnotationKind::FreeText { color, .. }
-            | AnnotationKind::StickyNote { color, .. } => Some(*color),
+            | AnnotationKind::StickyNote { color, .. }
+            | AnnotationKind::Callout { color, .. } => Some(*color),
             AnnotationKind::Shape { stroke, .. } => Some(*stroke),
+            AnnotationKind::Redaction { .. } => Some(Rgba::BLACK_PEN),
             AnnotationKind::ImageStamp { .. } | AnnotationKind::SavedNative { .. } => None,
         }
     }
@@ -861,13 +1032,16 @@ impl Annotation {
             | AnnotationKind::FreehandUnderline { color, .. }
             | AnnotationKind::Ink { color, .. }
             | AnnotationKind::FreeText { color, .. }
-            | AnnotationKind::StickyNote { color, .. } => {
+            | AnnotationKind::StickyNote { color, .. }
+            | AnnotationKind::Callout { color, .. } => {
                 *color = new_col.with_alpha(255);
             }
             AnnotationKind::Shape { stroke, .. } => {
                 *stroke = new_col.with_alpha(255);
             }
-            AnnotationKind::ImageStamp { .. } | AnnotationKind::SavedNative { .. } => {}
+            AnnotationKind::Redaction { .. }
+            | AnnotationKind::ImageStamp { .. }
+            | AnnotationKind::SavedNative { .. } => {}
         }
     }
 
@@ -885,6 +1059,8 @@ impl Annotation {
             },
             AnnotationKind::FreeText { .. } => "Text Box",
             AnnotationKind::StickyNote { .. } => "Sticky Note",
+            AnnotationKind::Callout { .. } => "Callout",
+            AnnotationKind::Redaction { .. } => "Redaction",
             AnnotationKind::ImageStamp { .. } => "Image",
             AnnotationKind::SavedNative { .. } => "Saved PDF",
         }
@@ -918,6 +1094,20 @@ impl Annotation {
                     "Sticky note".into()
                 } else {
                     text.trim().to_string()
+                }
+            }
+            AnnotationKind::Callout { text, .. } => {
+                if text.trim().is_empty() {
+                    "Callout note".into()
+                } else {
+                    text.trim().to_string()
+                }
+            }
+            AnnotationKind::Redaction { applied, .. } => {
+                if *applied {
+                    "Applied redaction".into()
+                } else {
+                    "Pending redaction (click Apply Redactions)".into()
                 }
             }
             AnnotationKind::FreehandHighlight { .. } => "Freehand highlight stroke".into(),
@@ -954,6 +1144,8 @@ impl Annotation {
             AnnotationKind::Shape { start, end, .. } => PdfRect::from_points(*start, *end),
             AnnotationKind::FreeText { rect, .. } => *rect,
             AnnotationKind::StickyNote { pos, .. } => PdfRect::new(pos.x, pos.y, 26.0, 26.0),
+            AnnotationKind::Callout { rect, .. } => *rect,
+            AnnotationKind::Redaction { rect, .. } => *rect,
             AnnotationKind::ImageStamp { rect, .. } => *rect,
             AnnotationKind::SavedNative { rect, .. } => *rect,
         }
@@ -1056,6 +1248,12 @@ impl Annotation {
                 pos.x += dx;
                 pos.y += dy;
             }
+            AnnotationKind::Callout { rect, anchor, .. } => {
+                *rect = rect.translated(dx, dy);
+                anchor.x += dx;
+                anchor.y += dy;
+            }
+            AnnotationKind::Redaction { rect, .. } => *rect = rect.translated(dx, dy),
             AnnotationKind::ImageStamp { rect, .. } => *rect = rect.translated(dx, dy),
         }
     }
@@ -1092,6 +1290,17 @@ impl Annotation {
             },
             AnnotationKind::FreeText { rect, .. } => {
                 *rect = rect.resized(handle, dx, dy, 40.0, false);
+            }
+            AnnotationKind::Callout { rect, anchor, .. } => {
+                if handle == DragHandle::ArrowEnd {
+                    anchor.x += dx;
+                    anchor.y += dy;
+                } else {
+                    *rect = rect.resized(handle, dx, dy, 52.0, false);
+                }
+            }
+            AnnotationKind::Redaction { rect, .. } => {
+                *rect = rect.resized(handle, dx, dy, 12.0, false);
             }
             AnnotationKind::ImageStamp { rect, .. } => {
                 *rect = rect.resized(handle, dx, dy, 24.0, true);
@@ -1359,12 +1568,15 @@ impl Default for StylusPrefs {
     }
 }
 
-/// Persisted app preferences (theme mode, Sepia tint, sidebar, touch, XP-Pen stylus, rich presets, shortcuts).
+/// Persisted app preferences (theme mode, Mica backdrop, palette presets, reading ruler,
+/// smooth springs, ambient tint, XP-Pen stylus, rich presets, shortcuts, auto-updater).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppPrefs {
     pub theme: AppTheme,
     pub theme_mode: ThemeMode,
+    pub palette_preset: PalettePreset,
+    pub mica_backdrop: MicaBackdrop,
     pub invert_pages_in_dark: bool,
     pub sepia_warmth: f32,
     pub sidebar_width: f32,
@@ -1374,6 +1586,14 @@ pub struct AppPrefs {
     pub trim_margins: bool,
     pub show_progress_bar: bool,
     pub show_study_timer: bool,
+    pub reading_ruler: bool,
+    pub reading_ruler_height: f32,
+    pub reading_ruler_dim: f32,
+    pub ambient_cover_tint: bool,
+    pub smooth_animations: bool,
+    pub hide_all_annotations: bool,
+    pub auto_check_updates: bool,
+    pub battery_saver_throttle: bool,
     pub stylus: StylusPrefs,
     pub hl1: HighlighterPreset,
     pub hl2: HighlighterPreset,
@@ -1397,6 +1617,8 @@ impl Default for AppPrefs {
         Self {
             theme: AppTheme::Light,
             theme_mode: ThemeMode::Auto,
+            palette_preset: PalettePreset::SystemAccent,
+            mica_backdrop: MicaBackdrop::MicaAlt,
             invert_pages_in_dark: false,
             sepia_warmth: 0.65,
             sidebar_width: 296.0,
@@ -1406,6 +1628,14 @@ impl Default for AppPrefs {
             trim_margins: false,
             show_progress_bar: true,
             show_study_timer: false,
+            reading_ruler: false,
+            reading_ruler_height: 44.0,
+            reading_ruler_dim: 0.34,
+            ambient_cover_tint: true,
+            smooth_animations: true,
+            hide_all_annotations: false,
+            auto_check_updates: true,
+            battery_saver_throttle: true,
             stylus: StylusPrefs::default(),
             hl1: HighlighterPreset {
                 color: Rgba::HL_YELLOW,

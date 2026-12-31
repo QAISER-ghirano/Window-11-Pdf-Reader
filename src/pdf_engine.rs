@@ -3,9 +3,11 @@ use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{
-    arrow_wings, rotate_pt_fwd, Annotation, AnnotationKind, BookmarkEntry, CharBox, LinkDest,
-    PageLink, PageNoteTemplate, PdfPt, PdfRect as AppRect, Rgba, ShapeKind, TextFontFamily,
+    arrow_wings, rotate_pt_fwd, Annotation, AnnotationKind, BookmarkEntry, CharBox,
+    DigitalSignatureSummary, FormFieldInfo, FormFieldKind, LinkDest, PageLink, PageNoteTemplate,
+    PdfPt, PdfRect as AppRect, Rgba, SearchOptions, ShapeKind, TextFontFamily,
 };
+use crate::win_stability::{atomic_replace_with_retry, create_rolling_pdf_backup};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdfSecurityInfo {
@@ -106,6 +108,159 @@ pub struct LoadedDocInfo {
     pub bookmarks: Vec<BookmarkEntry>,
     pub security: PdfSecurityInfo,
     pub saved_annotations: Vec<Annotation>,
+    pub signatures: Vec<DigitalSignatureSummary>,
+}
+
+/// Extracts cryptographic PDF Digital Signatures metadata via PDFium (#13).
+pub fn extract_open_doc_signatures(doc: &PdfDocument<'_>) -> Vec<DigitalSignatureSummary> {
+    let mut out = Vec::new();
+    for (idx, sig) in doc.signatures().iter().enumerate() {
+        let reason = sig
+            .reason()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Digitally Signed".into());
+        let signing_date = sig
+            .signing_date()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Unknown date".into());
+        let permission = sig
+            .modification_detection_permission()
+            .map(|p| format!("{p:?}"))
+            .unwrap_or_else(|_| "Standard".into());
+        let byte_len = sig.bytes().len();
+        out.push(DigitalSignatureSummary {
+            index: idx,
+            reason,
+            signing_date,
+            permission,
+            byte_len,
+        });
+    }
+    out
+}
+
+/// Extracts interactive AcroForm fields (Text, Checkbox, Radio, ComboBox, ListBox, Signature) on a page (#13).
+pub fn extract_open_doc_form_fields(doc: &PdfDocument<'_>, page_index: usize) -> Vec<FormFieldInfo> {
+    let mut out = Vec::new();
+    let Ok(page) = doc.pages().get(page_index as u16) else {
+        return out;
+    };
+    let page_h = page.height().value;
+    for (annot_index, annot) in page.annotations().iter().enumerate() {
+        let PdfPageAnnotation::Widget(ref widget) = annot else {
+            continue;
+        };
+        let Ok(bounds) = widget.bounds() else {
+            continue;
+        };
+        let rect = pdfium_rect_to_top_left(bounds, page_h);
+        if rect.w < 4.0 || rect.h < 4.0 {
+            continue;
+        }
+        let Some(field) = widget.form_field() else {
+            continue;
+        };
+        let name = field.name().unwrap_or_else(|| format!("Field_{annot_index}"));
+        let read_only = field.is_read_only();
+        match field {
+            PdfFormField::Text(tf) => {
+                out.push(FormFieldInfo {
+                    page_index,
+                    annot_index,
+                    name,
+                    kind: FormFieldKind::Text,
+                    rect,
+                    text_value: tf.value().unwrap_or_default(),
+                    checked: false,
+                    options: Vec::new(),
+                    read_only,
+                    modified: false,
+                });
+            }
+            PdfFormField::Checkbox(cb) => {
+                out.push(FormFieldInfo {
+                    page_index,
+                    annot_index,
+                    name,
+                    kind: FormFieldKind::Checkbox,
+                    rect,
+                    text_value: String::new(),
+                    checked: cb.is_checked().unwrap_or(false),
+                    options: Vec::new(),
+                    read_only,
+                    modified: false,
+                });
+            }
+            PdfFormField::RadioButton(rb) => {
+                out.push(FormFieldInfo {
+                    page_index,
+                    annot_index,
+                    name,
+                    kind: FormFieldKind::Radio,
+                    rect,
+                    text_value: String::new(),
+                    checked: rb.is_checked().unwrap_or(false),
+                    options: Vec::new(),
+                    read_only,
+                    modified: false,
+                });
+            }
+            PdfFormField::ComboBox(cb) => {
+                let options: Vec<String> = cb
+                    .options()
+                    .iter()
+                    .filter_map(|o| o.label().cloned())
+                    .collect();
+                out.push(FormFieldInfo {
+                    page_index,
+                    annot_index,
+                    name,
+                    kind: FormFieldKind::ComboBox,
+                    rect,
+                    text_value: cb.value().unwrap_or_default(),
+                    checked: false,
+                    options,
+                    read_only,
+                    modified: false,
+                });
+            }
+            PdfFormField::ListBox(lb) => {
+                let options: Vec<String> = lb
+                    .options()
+                    .iter()
+                    .filter_map(|o| o.label().cloned())
+                    .collect();
+                out.push(FormFieldInfo {
+                    page_index,
+                    annot_index,
+                    name,
+                    kind: FormFieldKind::ListBox,
+                    rect,
+                    text_value: lb.value().unwrap_or_default(),
+                    checked: false,
+                    options,
+                    read_only,
+                    modified: false,
+                });
+            }
+            PdfFormField::Signature(_) => {
+                out.push(FormFieldInfo {
+                    page_index,
+                    annot_index,
+                    name,
+                    kind: FormFieldKind::Signature,
+                    rect,
+                    text_value: String::new(),
+                    checked: false,
+                    options: Vec::new(),
+                    read_only: true,
+                    modified: false,
+                });
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Extracts non-link saved native annotations from a single open PDF page (for lazy big-book loading).
@@ -262,11 +417,14 @@ pub fn inspect_open_doc(doc: &PdfDocument<'_>, file_bytes: u64) -> LoadedDocInfo
         file_bytes,
     };
 
+    let signatures = extract_open_doc_signatures(doc);
+
     LoadedDocInfo {
         page_sizes,
         bookmarks,
         security,
         saved_annotations,
+        signatures,
     }
 }
 
@@ -466,6 +624,236 @@ pub fn render_open_doc_page_with_meta(
     Ok((RenderedBitmap { width, height, rgba }, crop_box))
 }
 
+/// Renders a single high-zoom viewport tile (`col, row` of `cols x rows`) directly into a
+/// tile-sized `PdfBitmap` via `FPDF_RenderPageBitmap` — prevents GPU/RAM OOM at 300–500% zoom (#3)!
+#[allow(clippy::too_many_arguments)]
+pub fn render_open_doc_page_tile(
+    doc: &mut PdfDocument<'_>,
+    page_index: usize,
+    full_width_px: u32,
+    rotation_deg: u16,
+    tile: (u16, u16, u16, u16),
+    hidden_native_annots: &[usize],
+) -> Result<RenderedBitmap, String> {
+    let (col, row, cols, rows) = tile;
+    if cols == 0 || rows == 0 || col >= cols || row >= rows {
+        return Err("Invalid tile grid coordinates".into());
+    }
+    let mut page = doc
+        .pages()
+        .get(page_index as u16)
+        .map_err(|e| format!("Page {page_index} out of range: {e}"))?;
+
+    let page_w = page.width().value.max(1.0);
+    let page_h = page.height().value.max(1.0);
+    let (disp_w, disp_h) = if rotation_deg % 180 == 90 {
+        (page_h, page_w)
+    } else {
+        (page_w, page_h)
+    };
+
+    let full_w = full_width_px.clamp(256, 7680);
+    let full_h = ((full_w as f32) * (disp_h / disp_w)).round().clamp(256.0, 10240.0) as u32;
+
+    let x0 = (full_w as u64 * col as u64 / cols as u64) as i32;
+    let x1 = (full_w as u64 * (col as u64 + 1) / cols as u64) as i32;
+    let y0 = (full_h as u64 * row as u64 / rows as u64) as i32;
+    let y1 = (full_h as u64 * (row as u64 + 1) / rows as u64) as i32;
+    let tile_w = (x1 - x0).max(1);
+    let tile_h = (y1 - y0).max(1);
+
+    // Temporarily hide erased saved annotations during tile render
+    let mut hidden_restore: Vec<(usize, PdfRect)> = Vec::new();
+    for &idx in hidden_native_annots {
+        if let Ok(mut annot) = page.annotations_mut().get(idx) {
+            if let Ok(orig) = annot.bounds() {
+                hidden_restore.push((idx, orig));
+                let _ = annot.set_bounds(PdfRect::new(
+                    PdfPoints::new(-10000.0),
+                    PdfPoints::new(-10000.0),
+                    PdfPoints::new(-9999.0),
+                    PdfPoints::new(-9999.0),
+                ));
+            }
+        }
+    }
+
+    let sx = (full_w as f32) / disp_w;
+    let sy = (full_h as f32) / disp_h;
+    // Map PDFium page coordinates (top-left origin in FPDF_RenderPageBitmapWithMatrix) into
+    // tile bitmap pixels `[0..tile_w, 0..tile_h]` for each 90° clockwise rotation.
+    let (a, b, c, d, e, f) = match rotation_deg % 360 {
+        90 => (0.0, sy, -sx, 0.0, page_h * sx - x0 as f32, -(y0 as f32)),
+        180 => (
+            -sx,
+            0.0,
+            0.0,
+            -sy,
+            page_w * sx - x0 as f32,
+            page_h * sy - y0 as f32,
+        ),
+        270 => (0.0, -sy, sx, 0.0, -(x0 as f32), page_w * sy - y0 as f32),
+        _ => (sx, 0.0, 0.0, sy, -(x0 as f32), -(y0 as f32)),
+    };
+
+    let out_res = match PdfRenderConfig::new()
+        .set_fixed_size(tile_w, tile_h)
+        .set_clear_color(PdfColor::WHITE)
+        .render_annotations(true)
+        .use_lcd_text_rendering(true)
+        .transform(a, b, c, d, e, f)
+    {
+        Ok(cfg) => {
+            let cfg = cfg.clip(0, 0, tile_w, tile_h);
+            match page.render_with_config(&cfg) {
+                Ok(bmp) => {
+                    let img = bmp.as_image().into_rgba8();
+                    Ok(RenderedBitmap {
+                        width: img.width() as usize,
+                        height: img.height() as usize,
+                        rgba: img.into_raw(),
+                    })
+                }
+                Err(e) => Err(format!("Tile render failed: {e}")),
+            }
+        }
+        Err(e) => Err(format!("Tile transform failed: {e}")),
+    };
+
+    for (idx, orig) in hidden_restore {
+        if let Ok(mut annot) = page.annotations_mut().get(idx) {
+            let _ = annot.set_bounds(orig);
+        }
+    }
+
+    out_res
+}
+
+/// Computes a pure single-pass SDF highlight RGBA mask (`[r, g, b, alpha]`) for the GPU WGSL shader (#8)
+/// so switching Light / Sepia / Dark requires ZERO re-rendering and ZERO muddy overlap!
+pub fn render_sdf_highlight_mask(
+    width: usize,
+    height: usize,
+    page_w: f32,
+    page_h: f32,
+    rotation_deg: u16,
+    highlights: &[MultiplyHighlight],
+) -> RenderedBitmap {
+    let mut rgba = vec![0u8; width * height * 4];
+    if highlights.is_empty() || width == 0 || height == 0 {
+        return RenderedBitmap { width, height, rgba };
+    }
+    let (disp_w, disp_h) = if rotation_deg % 180 == 90 {
+        (page_h, page_w)
+    } else {
+        (page_w, page_h)
+    };
+    let sx = width as f32 / disp_w.max(1.0);
+    let sy = height as f32 / disp_h.max(1.0);
+    let s_avg = (sx + sy) * 0.5;
+
+    let mut cov_buf = vec![0.0_f32; width * height];
+    let mut col_buf = vec![[0u8; 4]; width * height];
+
+    for hl in highlights {
+        for q in &hl.quads {
+            let (ax, ay) = rotate_pt_fwd(q.x, q.y, page_w, page_h, rotation_deg);
+            let (bx, by) = rotate_pt_fwd(q.x + q.w, q.y + q.h, page_w, page_h, rotation_deg);
+            let x0 = ax.min(bx) * sx;
+            let x1 = ax.max(bx) * sx;
+            let y0 = ay.min(by) * sy;
+            let y1 = ay.max(by) * sy;
+            if x1 - x0 < 1.0 || y1 - y0 < 1.0 {
+                continue;
+            }
+            let qx0 = ((x0 - 2.0).floor().max(0.0) as usize).min(width);
+            let qy0 = ((y0 - 2.0).floor().max(0.0) as usize).min(height);
+            let qx1 = ((x1 + 2.0).ceil().min(width as f32) as usize).max(qx0);
+            let qy1 = ((y1 + 2.0).ceil().min(height as f32) as usize).max(qy0);
+            let cx = (x0 + x1) * 0.5;
+            let cy = (y0 + y1) * 0.5;
+            let hx = (x1 - x0) * 0.5;
+            let hy = (y1 - y0) * 0.5;
+            let radius = (hx.min(hy) * 0.68).clamp(2.0, 9.0);
+            for y in qy0..qy1 {
+                let py = y as f32 + 0.5;
+                let row_off = y * width;
+                for x in qx0..qx1 {
+                    let px = x as f32 + 0.5;
+                    let sd = sd_rounded_box(px, py, cx, cy, hx, hy, radius);
+                    if sd >= 1.2 {
+                        continue;
+                    }
+                    let a = smooth_aa(sd, 1.15);
+                    let idx = row_off + x;
+                    if a > cov_buf[idx] {
+                        cov_buf[idx] = a;
+                        col_buf[idx] = [hl.color.r, hl.color.g, hl.color.b, hl.color.a];
+                    }
+                }
+            }
+        }
+        if hl.freehand_points.len() >= 2 {
+            let half_w = (hl.freehand_width * 0.5 * s_avg).clamp(2.5, 48.0);
+            let pts: Vec<(f32, f32)> = hl
+                .freehand_points
+                .iter()
+                .map(|pt| {
+                    let (rx, ry) = rotate_pt_fwd(pt.x, pt.y, page_w, page_h, rotation_deg);
+                    (rx * sx, ry * sy)
+                })
+                .collect();
+            let pad = half_w + 2.0;
+            for seg in pts.windows(2) {
+                let (ax, ay) = seg[0];
+                let (bx, by) = seg[1];
+                let sx0 = ((ax.min(bx) - pad).floor().max(0.0) as usize).min(width);
+                let sy0 = ((ay.min(by) - pad).floor().max(0.0) as usize).min(height);
+                let sx1 = ((ax.max(bx) + pad).ceil().min(width as f32) as usize).max(sx0);
+                let sy1 = ((ay.max(by) + pad).ceil().min(height as f32) as usize).max(sy0);
+                for y in sy0..sy1 {
+                    let py = y as f32 + 0.5;
+                    let row_off = y * width;
+                    for x in sx0..sx1 {
+                        let px = x as f32 + 0.5;
+                        let sd = dist_to_segment(px, py, ax, ay, bx, by) - half_w;
+                        if sd >= 1.3 {
+                            continue;
+                        }
+                        let a = smooth_aa(sd, 1.25);
+                        let idx = row_off + x;
+                        if a > cov_buf[idx] {
+                            cov_buf[idx] = a;
+                            col_buf[idx] = [hl.color.r, hl.color.g, hl.color.b, hl.color.a];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for i in 0..(width * height) {
+        let cov = cov_buf[i];
+        if cov <= 0.005 {
+            continue;
+        }
+        let c = col_buf[i];
+        let is_black = c[0] < 55 && c[1] < 55 && c[2] < 60;
+        let strength = if is_black {
+            (c[3] as f32 / 255.0).clamp(0.42, 0.85) * cov
+        } else {
+            (c[3] as f32 / 255.0).clamp(0.28, 0.72) * cov
+        };
+        let off = i * 4;
+        rgba[off] = c[0];
+        rgba[off + 1] = c[1];
+        rgba[off + 2] = c[2];
+        rgba[off + 3] = (strength * 255.0).round().clamp(1.0, 255.0) as u8;
+    }
+
+    RenderedBitmap { width, height, rgba }
+}
+
 /// Backward-compatible helper used by tests & simple callers.
 #[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
@@ -549,6 +937,113 @@ pub fn extract_open_doc_char_boxes(doc: &PdfDocument<'_>, page_index: usize) -> 
     out
 }
 
+/// Advanced single-page search supporting Case-Sensitive, Whole-Word, and Regex queries (#12)!
+pub fn search_open_doc_page_advanced(
+    doc: &PdfDocument<'_>,
+    page_idx: usize,
+    query: &str,
+    opts: SearchOptions,
+) -> Vec<SearchHit> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let Ok(page) = doc.pages().get(page_idx as u16) else {
+        return Vec::new();
+    };
+    let page_h = page.height().value;
+
+    // Regex path: run regex over extracted CharBoxes and map matched byte spans to exact quads!
+    if opts.use_regex {
+        let pattern = if opts.whole_word {
+            format!(r"\b(?:{q})\b")
+        } else {
+            q.to_string()
+        };
+        let Ok(re) = regex::RegexBuilder::new(&pattern)
+            .case_insensitive(!opts.case_sensitive)
+            .build()
+        else {
+            return Vec::new();
+        };
+        let chars = extract_open_doc_char_boxes(doc, page_idx);
+        if chars.is_empty() {
+            return Vec::new();
+        }
+        let mut full = String::with_capacity(chars.len());
+        let mut byte_to_char_idx: Vec<usize> = Vec::with_capacity(chars.len());
+        for (ci, cb) in chars.iter().enumerate() {
+            let start = full.len();
+            full.push(cb.ch);
+            for _ in start..full.len() {
+                byte_to_char_idx.push(ci);
+            }
+        }
+        let mut hits = Vec::new();
+        for m in re.find_iter(&full) {
+            if m.start() >= byte_to_char_idx.len() || m.end() == 0 {
+                continue;
+            }
+            let c0 = byte_to_char_idx[m.start()];
+            let c1 = byte_to_char_idx[(m.end() - 1).min(byte_to_char_idx.len() - 1)];
+            let mut rects: Vec<AppRect> = Vec::new();
+            for cb in &chars[c0..=c1] {
+                if cb.ch.is_control() || cb.rect.w < 0.1 || cb.rect.h < 0.5 {
+                    continue;
+                }
+                if let Some(last) = rects.last_mut() {
+                    let same_line = ((last.y + last.h * 0.5) - (cb.rect.y + cb.rect.h * 0.5)).abs()
+                        <= last.h.max(cb.rect.h) * 0.72;
+                    if same_line {
+                        *last = last.union(cb.rect);
+                        continue;
+                    }
+                }
+                rects.push(cb.rect);
+            }
+            if !rects.is_empty() {
+                let s0 = full.floor_char_boundary(m.start().saturating_sub(26));
+                let s1 = full.ceil_char_boundary((m.end() + 34).min(full.len()));
+                let snippet = full[s0..s1].replace('\n', " ").trim().to_string();
+                hits.push(SearchHit {
+                    page_index: page_idx,
+                    snippet,
+                    rects,
+                });
+            }
+        }
+        return hits;
+    }
+
+    // Fast PDFium native search path (Case-Sensitive + Whole-Word!)
+    let Ok(text_obj) = page.text() else {
+        return Vec::new();
+    };
+    let p_opts = PdfSearchOptions::new()
+        .match_case(opts.case_sensitive)
+        .match_whole_word(opts.whole_word);
+    let Ok(search) = text_obj.search(q, &p_opts) else {
+        return Vec::new();
+    };
+    let full_text = text_obj.all();
+    let mut hits = Vec::new();
+    for segments in search.iter(PdfSearchDirection::SearchForward) {
+        let mut rects = Vec::new();
+        for seg in segments.iter() {
+            rects.push(pdfium_rect_to_top_left(seg.bounds(), page_h));
+        }
+        if !rects.is_empty() {
+            hits.push(SearchHit {
+                page_index: page_idx,
+                snippet: extract_snippet(&full_text, q),
+                rects,
+            });
+        }
+    }
+    hits
+}
+
+#[allow(dead_code)]
 pub fn search_open_doc_pages(
     doc: &PdfDocument<'_>,
     query: &str,
@@ -563,35 +1058,14 @@ pub fn search_open_doc_pages(
     } else {
         candidate_pages.to_vec()
     };
-
     let mut hits = Vec::new();
-    let opts = PdfSearchOptions::new();
-
     for page_idx in pages_to_scan {
-        let Ok(page) = doc.pages().get(page_idx as u16) else {
-            continue;
-        };
-        let page_h = page.height().value;
-        let Ok(text_obj) = page.text() else {
-            continue;
-        };
-        let Ok(search) = text_obj.search(q, &opts) else {
-            continue;
-        };
-        let full_text = text_obj.all();
-        for segments in search.iter(PdfSearchDirection::SearchForward) {
-            let mut rects = Vec::new();
-            for seg in segments.iter() {
-                rects.push(pdfium_rect_to_top_left(seg.bounds(), page_h));
-            }
-            if !rects.is_empty() {
-                hits.push(SearchHit {
-                    page_index: page_idx,
-                    snippet: extract_snippet(&full_text, q),
-                    rects,
-                });
-            }
-        }
+        hits.extend(search_open_doc_page_advanced(
+            doc,
+            page_idx,
+            q,
+            SearchOptions::default(),
+        ));
     }
     hits
 }
@@ -791,19 +1265,52 @@ pub fn reorganize_pdf_pages(
         }
     }
 
-    std::fs::rename(&tmp_path, source_path)
-        .or_else(|_| {
-            std::fs::copy(&tmp_path, source_path)?;
-            let _ = std::fs::remove_file(&tmp_path);
-            Ok::<(), std::io::Error>(())
-        })
-        .map_err(|e| format!("Could not finalize reorganized PDF: {e}"))?;
+    verify_saved_pdf_integrity(pdfium, &tmp_path, password, 1)?;
+    let _ = create_rolling_pdf_backup(source_path);
+    atomic_replace_with_retry(&tmp_path, source_path)?;
     Ok(new_focus_page)
 }
 
+/// Pre-flight integrity validation (#4): re-opens the newly saved temp PDF in PDFium to verify
+/// valid xref structure and page count BEFORE touching the user's real document on disk!
+pub fn verify_saved_pdf_integrity(
+    pdfium: &Pdfium,
+    tmp_path: &Path,
+    password: Option<&str>,
+    expected_min_pages: usize,
+) -> Result<usize, String> {
+    let check_res = if password.is_none() {
+        pdfium.load_pdf_from_file(tmp_path, None)
+    } else {
+        match std::fs::read(tmp_path) {
+            Ok(bytes) => pdfium.load_pdf_from_byte_vec(bytes, password),
+            Err(e) => Err(PdfiumError::IoError(e)),
+        }
+    };
+    match check_res {
+        Ok(doc) => {
+            let pages = doc.pages().len() as usize;
+            if pages < expected_min_pages {
+                let _ = std::fs::remove_file(tmp_path);
+                Err(format!(
+                    "Pre-flight save verification failed: expected at least {expected_min_pages} page(s), got {pages}. Original file was NOT modified."
+                ))
+            } else {
+                Ok(pages)
+            }
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(tmp_path);
+            Err(format!(
+                "Pre-flight save verification failed (corrupted output prevented): {e}. Original file was NOT modified."
+            ))
+        }
+    }
+}
+
 /// Permanently deletes erased saved annotations AND bakes ALL new/modified annotations
-/// (Highlights, Underlines, Freehand Underlines, Freehand Highlights, Ink, Rich Shapes,
-/// Rich FreeText, Sticky Notes, and Pasted Images) as real erasable PDF annotations!
+/// (Highlights, Underlines, Ink, Rich Shapes, Rich FreeText, Sticky Notes, Callouts, Pasted Images)
+/// AND interactive AcroForm field edits (#13) with pre-flight verification & rolling backup (#4)!
 pub fn save_pdf_with_annotations(
     pdfium: &Pdfium,
     source_path: &Path,
@@ -811,11 +1318,48 @@ pub fn save_pdf_with_annotations(
     password: Option<&str>,
     annotations: &[Annotation],
 ) -> Result<(), String> {
+    save_pdf_with_annotations_and_forms(pdfium, source_path, dest_path, password, annotations, &[])
+}
+
+pub fn save_pdf_with_annotations_and_forms(
+    pdfium: &Pdfium,
+    source_path: &Path,
+    dest_path: &Path,
+    password: Option<&str>,
+    annotations: &[Annotation],
+    form_edits: &[FormFieldInfo],
+) -> Result<(), String> {
     let mut doc = pdfium
         .load_pdf_from_file(source_path, password)
         .map_err(|e| format!("Save open failed: {e}"))?;
 
     let page_count = doc.pages().len() as usize;
+
+    // 0. Persist modified AcroForm interactive form fields (#13)
+    for edit in form_edits.iter().filter(|f| f.modified && !f.read_only) {
+        if let Ok(mut page) = doc.pages().get(edit.page_index as u16) {
+            if let Ok(mut annot) = page.annotations_mut().get(edit.annot_index) {
+                if let PdfPageAnnotation::Widget(ref mut widget) = annot {
+                    if let Some(field) = widget.form_field_mut() {
+                        match field {
+                            PdfFormField::Text(tf) => {
+                                let _ = tf.set_value(&edit.text_value);
+                            }
+                            PdfFormField::Checkbox(cb) => {
+                                let _ = cb.set_checked(edit.checked);
+                            }
+                            PdfFormField::RadioButton(rb) => {
+                                if edit.checked {
+                                    let _ = rb.set_checked();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     for page_idx in 0..page_count {
         let page_annots: Vec<&Annotation> = annotations
@@ -1101,12 +1645,84 @@ pub fn save_pdf_with_annotations(
                         }
                     }
                 }
-                AnnotationKind::StickyNote { pos, text, color } => {
+                AnnotationKind::StickyNote { pos, text, color, .. } => {
                     if let Ok(mut note) = page.annotations_mut().create_text_annotation(text) {
                         let pdf_rect = top_left_to_pdfium_rect(AppRect::new(pos.x, pos.y, 24.0, 24.0), page_h);
                         let _ = note.set_bounds(pdf_rect);
                         let _ = note.set_fill_color(PdfColor::new(color.r, color.g, color.b, color.a));
                     }
+                }
+                AnnotationKind::Callout {
+                    rect,
+                    anchor,
+                    text,
+                    color,
+                    font_size,
+                    bg_color,
+                } => {
+                    if let Ok(mut stamp) = page.annotations_mut().create_stamp_annotation() {
+                        let union = rect.union(AppRect::new(anchor.x - 10.0, anchor.y - 10.0, 20.0, 20.0));
+                        let _ = stamp.set_bounds(top_left_to_pdfium_rect(union, page_h));
+                        let pdf_col = PdfColor::new(color.r, color.g, color.b, color.a);
+                        let pdf_bg = bg_color
+                            .map(|c| PdfColor::new(c.r, c.g, c.b, c.a))
+                            .unwrap_or(PdfColor::new(255, 252, 236, 240));
+                        let _ = stamp.objects_mut().create_path_object_rect(
+                            top_left_to_pdfium_rect(*rect, page_h),
+                            Some(pdf_col),
+                            Some(PdfPoints::new(1.2)),
+                            Some(pdf_bg),
+                        );
+                        // Leader arrow from box edge center to anchor tip
+                        let box_cx = rect.x + rect.w * 0.5;
+                        let box_cy = rect.y + rect.h * 0.5;
+                        let start = PdfPt::new(
+                            anchor.x.clamp(rect.x, rect.x + rect.w),
+                            anchor.y.clamp(rect.y, rect.y + rect.h),
+                        );
+                        let _ = (box_cx, box_cy);
+                        let (lw, rw) = arrow_wings(start, *anchor, 10.0);
+                        let _ = stamp.objects_mut().create_path_object_line(
+                            PdfPoints::new(start.x),
+                            PdfPoints::new(page_h - start.y),
+                            PdfPoints::new(anchor.x),
+                            PdfPoints::new(page_h - anchor.y),
+                            pdf_col,
+                            PdfPoints::new(1.5),
+                        );
+                        let _ = stamp.objects_mut().create_path_object_line(
+                            PdfPoints::new(anchor.x),
+                            PdfPoints::new(page_h - anchor.y),
+                            PdfPoints::new(lw.x),
+                            PdfPoints::new(page_h - lw.y),
+                            pdf_col,
+                            PdfPoints::new(1.5),
+                        );
+                        let _ = stamp.objects_mut().create_path_object_line(
+                            PdfPoints::new(anchor.x),
+                            PdfPoints::new(page_h - anchor.y),
+                            PdfPoints::new(rw.x),
+                            PdfPoints::new(page_h - rw.y),
+                            pdf_col,
+                            PdfPoints::new(1.5),
+                        );
+                        let mut y_cursor = page_h - rect.y - *font_size - 3.0;
+                        for line in text.lines() {
+                            if let Ok(mut obj) = stamp.objects_mut().create_text_object(
+                                PdfPoints::new(rect.x + 5.0),
+                                PdfPoints::new(y_cursor),
+                                line,
+                                helvetica,
+                                PdfPoints::new(*font_size),
+                            ) {
+                                let _ = obj.set_fill_color(pdf_col);
+                            }
+                            y_cursor -= *font_size * 1.25;
+                        }
+                    }
+                }
+                AnnotationKind::Redaction { .. } => {
+                    // Pending redactions are applied explicitly via `apply_permanent_redactions`
                 }
                 AnnotationKind::ImageStamp { rect, png_bytes, .. } => {
                     if let Ok(dyn_img) = image::load_from_memory(png_bytes) {
@@ -1131,14 +1747,238 @@ pub fn save_pdf_with_annotations(
     doc.save_to_file(&tmp_path)
         .map_err(|e| format!("PDFium save failed: {e}"))?;
     drop(doc);
-    std::fs::rename(&tmp_path, dest_path)
-        .or_else(|_| {
-            std::fs::copy(&tmp_path, dest_path)?;
-            let _ = std::fs::remove_file(&tmp_path);
-            Ok::<(), std::io::Error>(())
-        })
-        .map_err(|e| format!("Could not finalize saved PDF: {e}"))?;
+    verify_saved_pdf_integrity(pdfium, &tmp_path, password, page_count.max(1))?;
+    if dest_path.exists() {
+        let _ = create_rolling_pdf_backup(dest_path);
+    }
+    atomic_replace_with_retry(&tmp_path, dest_path)?;
     Ok(())
+}
+
+/// True Permanent Redaction (#14): removes underlying text, image, path & annotation objects
+/// intersecting the redaction boxes AND burns permanent opaque black bars directly into the page
+/// content stream so sensitive text is 100% unrecoverable!
+pub fn apply_permanent_redactions(
+    pdfium: &Pdfium,
+    source_path: &Path,
+    dest_path: &Path,
+    password: Option<&str>,
+    redactions: &[(usize, AppRect)],
+) -> Result<usize, String> {
+    if redactions.is_empty() {
+        return Ok(0);
+    }
+    let doc = pdfium
+        .load_pdf_from_file(source_path, password)
+        .map_err(|e| format!("Redaction open failed: {e}"))?;
+    let page_count = doc.pages().len() as usize;
+    let mut redacted_objects = 0usize;
+
+    let rects_overlap = |a: AppRect, b: AppRect| -> bool {
+        a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+    };
+
+    for page_idx in 0..page_count {
+        let page_rects: Vec<AppRect> = redactions
+            .iter()
+            .filter(|(p, _)| *p == page_idx)
+            .map(|(_, r)| *r)
+            .collect();
+        if page_rects.is_empty() {
+            continue;
+        }
+        let mut page = doc
+            .pages()
+            .get(page_idx as u16)
+            .map_err(|e| format!("Redaction page {page_idx}: {e}"))?;
+        let page_h = page.height().value;
+
+        // Pause auto-regeneration during batch object edits for speed & stability.
+        page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+
+        // 1. Delete overlapping annotations first
+        let mut del_annots: Vec<usize> = Vec::new();
+        for (ai, annot) in page.annotations().iter().enumerate() {
+            if let Ok(b) = annot.bounds() {
+                let ar = pdfium_rect_to_top_left(b, page_h);
+                if page_rects.iter().any(|rr| rects_overlap(ar, *rr)) {
+                    del_annots.push(ai);
+                }
+            }
+        }
+        del_annots.reverse();
+        for ai in del_annots {
+            if let Ok(a) = page.annotations().get(ai) {
+                let _ = page.annotations_mut().delete_annotation(a);
+            }
+        }
+
+        // 2. Remove overlapping page content objects (text, images, vector paths) permanently!
+        // Note: Modern PDFium's `FPDFPage_RemoveObject` frees the object immediately, while
+        // `pdfium-render` 0.8 marks the returned wrapper unowned and calls `FPDFPageObj_Destroy`
+        // in `Drop`. `std::mem::forget` prevents that upstream double-free cleanly with zero leak.
+        let mut del_objs: Vec<usize> = Vec::new();
+        for (oi, obj) in page.objects().iter().enumerate() {
+            if let Ok(b) = obj.bounds() {
+                let or = pdfium_rect_to_top_left(b.to_rect(), page_h);
+                if page_rects.iter().any(|rr| rects_overlap(or, *rr)) {
+                    del_objs.push(oi);
+                }
+            }
+        }
+        del_objs.reverse();
+        for oi in del_objs {
+            if let Ok(removed) = page.objects_mut().remove_object_at_index(oi) {
+                std::mem::forget(removed);
+                redacted_objects += 1;
+            }
+        }
+
+        // 3. Burn opaque permanent black redaction rectangles directly into the PDF content stream
+        for rr in &page_rects {
+            let pdf_r = top_left_to_pdfium_rect(*rr, page_h);
+            let _ = page.objects_mut().create_path_object_rect(
+                pdf_r,
+                Some(PdfColor::BLACK),
+                Some(PdfPoints::new(0.5)),
+                Some(PdfColor::BLACK),
+            );
+        }
+        let _ = page.regenerate_content();
+    }
+
+    let tmp_path = dest_path.with_extension("redact.pdf.tmp");
+    doc.save_to_file(&tmp_path)
+        .map_err(|e| format!("Redacted PDF write failed: {e}"))?;
+    drop(doc);
+    verify_saved_pdf_integrity(pdfium, &tmp_path, password, page_count.max(1))?;
+    if dest_path.exists() {
+        let _ = create_rolling_pdf_backup(dest_path);
+    }
+    atomic_replace_with_retry(&tmp_path, dest_path)?;
+    Ok(redacted_objects)
+}
+
+/// Strips all document metadata (Author, Title, Subject, Keywords, Creator, Producer, Dates) (#14).
+pub fn strip_pdf_metadata(
+    pdfium: &Pdfium,
+    source_path: &Path,
+    dest_path: &Path,
+    password: Option<&str>,
+) -> Result<usize, String> {
+    let src = pdfium
+        .load_pdf_from_file(source_path, password)
+        .map_err(|e| format!("Metadata scrub open failed: {e}"))?;
+    let count = src.pages().len() as usize;
+    let mut clean = pdfium
+        .create_new_pdf()
+        .map_err(|e| format!("Could not create clean PDF: {e}"))?;
+    for i in 0..count {
+        clean
+            .pages_mut()
+            .copy_page_from_document(&src, i as u16, i as u16)
+            .map_err(|e| format!("Copy page {} failed: {e}", i + 1))?;
+    }
+    let tmp_path = dest_path.with_extension("clean.pdf.tmp");
+    clean
+        .save_to_file(&tmp_path)
+        .map_err(|e| format!("Save clean PDF failed: {e}"))?;
+    drop(clean);
+    drop(src);
+    verify_saved_pdf_integrity(pdfium, &tmp_path, None, count.max(1))?;
+    if dest_path.exists() {
+        let _ = create_rolling_pdf_backup(dest_path);
+    }
+    atomic_replace_with_retry(&tmp_path, dest_path)?;
+    Ok(count)
+}
+
+/// Exports ONLY annotated and/or bookmarked pages into a condensed study-guide PDF (#15)!
+pub fn export_selected_pages_pdf(
+    pdfium: &Pdfium,
+    source_path: &Path,
+    dest_path: &Path,
+    password: Option<&str>,
+    page_indices: &[usize],
+    annotations: &[Annotation],
+) -> Result<usize, String> {
+    let mut pages: Vec<usize> = page_indices.to_vec();
+    pages.sort_unstable();
+    pages.dedup();
+    if pages.is_empty() {
+        return Err("No annotated or bookmarked pages found to export.".into());
+    }
+
+    // Bake active unsaved annotations into a temp working copy first
+    let baked_tmp = dest_path.with_extension("baked_src.pdf.tmp");
+    save_pdf_with_annotations(pdfium, source_path, &baked_tmp, password, annotations)?;
+
+    let src = pdfium
+        .load_pdf_from_file(&baked_tmp, password)
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&baked_tmp);
+            format!("Open baked PDF failed: {e}")
+        })?;
+    let total = src.pages().len() as usize;
+    let valid_pages: Vec<usize> = pages.into_iter().filter(|&p| p < total).collect();
+    if valid_pages.is_empty() {
+        let _ = std::fs::remove_file(&baked_tmp);
+        return Err("No valid page indices to export.".into());
+    }
+
+    let mut dst = pdfium
+        .create_new_pdf()
+        .map_err(|e| format!("Create study PDF failed: {e}"))?;
+    for (dst_idx, src_idx) in valid_pages.iter().enumerate() {
+        dst.pages_mut()
+            .copy_page_from_document(&src, *src_idx as u16, dst_idx as u16)
+            .map_err(|e| format!("Copy page {} failed: {e}", src_idx + 1))?;
+    }
+    let out_tmp = dest_path.with_extension("export.pdf.tmp");
+    dst.save_to_file(&out_tmp)
+        .map_err(|e| format!("Save exported PDF failed: {e}"))?;
+    drop(dst);
+    drop(src);
+    let _ = std::fs::remove_file(&baked_tmp);
+    verify_saved_pdf_integrity(pdfium, &out_tmp, None, valid_pages.len())?;
+    atomic_replace_with_retry(&out_tmp, dest_path)?;
+    Ok(valid_pages.len())
+}
+
+/// Flattens all annotations & form fields directly into page graphics for universal viewer compatibility (#15)!
+pub fn flatten_pdf_annotations(
+    pdfium: &Pdfium,
+    source_path: &Path,
+    dest_path: &Path,
+    password: Option<&str>,
+    annotations: &[Annotation],
+    form_edits: &[FormFieldInfo],
+) -> Result<usize, String> {
+    let staged = dest_path.with_extension("stage_flat.pdf.tmp");
+    save_pdf_with_annotations_and_forms(pdfium, source_path, &staged, password, annotations, form_edits)?;
+    let doc = pdfium
+        .load_pdf_from_file(&staged, password)
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&staged);
+            format!("Flatten open failed: {e}")
+        })?;
+    let count = doc.pages().len() as usize;
+    for i in 0..count {
+        if let Ok(mut page) = doc.pages().get(i as u16) {
+            let _ = page.flatten();
+        }
+    }
+    let out_tmp = dest_path.with_extension("flat.pdf.tmp");
+    doc.save_to_file(&out_tmp)
+        .map_err(|e| format!("Save flattened PDF failed: {e}"))?;
+    drop(doc);
+    let _ = std::fs::remove_file(&staged);
+    verify_saved_pdf_integrity(pdfium, &out_tmp, password, count.max(1))?;
+    if dest_path.exists() {
+        let _ = create_rolling_pdf_backup(dest_path);
+    }
+    atomic_replace_with_retry(&out_tmp, dest_path)?;
+    Ok(count)
 }
 
 #[inline]
@@ -1476,9 +2316,9 @@ pub fn write_welcome_guide_pdf(path: &Path) -> Result<(), String> {
         let _ = std::fs::create_dir_all(parent);
     }
     let pages = [
-        "Rust PDF Reader v2.0 for Windows 11\n\nWelcome! Native Windows 11 Fluent PDF Reader powered by Chromium PDFium\nwith hardware-adaptive pre-rendering, XP-Pen stylus ink, enhanced OCR & Underlining.\n\nFloating Quick-Annotation Bar (customizable keys 1-9):\n  1 = Select / Copy / Pan     |   Click any active tool for 10+ Colors & Custom Picker!\n  2 = Highlighter (Text-Snap) |   3 = Underline (Text-Snap & Freehand — sticks to text!)\n  4 = Blue Pen (XP-Pen)       |   5 = Black Pen (Pressure Curve & Stabilizer)\n  6 = Eraser                  |   7 = Rectangle   |   8 = Arrow   |   9 = Rich Write on PDF",
-        "Chapter 2: Enhanced OCR, Reading Comfort & Split-Screen\n\nRust PDF Reader automatically detects scanned/dark-slide pages and runs\ncontrast-enhanced Windows 11 Neural OCR so Text Selection, Copy, Highlight, Underline,\nand Read Aloud work reliably across virtually any PDF!\n\nTry Two-Page Spread, Split-Screen Compare, Smart Margin Auto-Crop,\nWarm Sepia Eye-Care Theme, Notes Summary Export, and Home Virtual Folders!",
-        "Chapter 3: XP-Pen Stylus, Page Organizer & Windows Print\n\n- Press Q (or XP-Pen barrel button) for the Radial Quick-Wheel right at your pen tip.\n- Use Alt+Left / Alt+Right to navigate link & TOC jump history.\n- Press Ctrl+D to add color-tagged page bookmarks; Ctrl+P for native Windows Print.\n- Open Pages in the sidebar to reorder, rotate, delete, insert Lined/Grid note pages, or merge PDFs.\n- Right-click any tab to pop it out into a second window for dual-monitor studying!",
+        "Rust Pdf v3.0 for Windows 11\n\nWelcome! Native Windows 11 DirectX/wgpu Fluent PDF Reader powered by\nChromium PDFium with zero-CPU GPU Dark & Sepia shaders, crash-safe\nsandboxing, tiled high-zoom rendering, interactive AcroForm fields,\ntrue permanent redaction, XP-Pen stylus ink & Spotlight Command Palette.\n\nQuick Shortcuts (customizable 1-9 bar + Ctrl+K Command Palette):\n  Ctrl+K = Spotlight Command Palette   |  F10 = Zen Reading Mode\n  1 = Select / Define / Copy           |  2 = Highlighter (SDF)\n  3 = Underline (Text-Snap / Freehand) |  4 = Blue Pen (XP-Pen)\n  5 = Black Pen  |  6 = Eraser  |  7-8 = Shapes  |  9 = Write Text",
+        "Chapter 2: Stability, GPU Performance & Enhanced OCR\n\nRust Pdf v3.0 validates untrusted PDFs in an isolated pre-flight sandbox,\nenforces a strict VRAM byte budget with tiled rendering for razor-sharp\n500% zoom, verifies every saved PDF before atomic disk swap, and caches\ntiny OCR word boxes on disk so scanned textbooks reopen instantaneously.\n\nTry Two-Page Spread (with book-spine gutter), Split-Screen Compare,\nReading Ruler, Windows 11 Mica Alt Chrome, Accent Sync & Virtual Folders!",
+        "Chapter 3: Forms, Redaction, Signatures & XP-Pen Stylus\n\n- Fill interactive AcroForm fields directly on pages and save (Ctrl+S).\n- Stamp reusable XP-Pen signatures or inspect Digital Signatures.\n- Use True Permanent Redaction to strip sensitive text permanently,\n  or Strip PDF Metadata in one click for safe document sharing.\n- Press Q (or XP-Pen barrel button) for the Radial Quick-Wheel.\n- Export annotated/bookmarked pages or flatten annotations into a copy!",
     ];
 
     let mut out = String::from("%PDF-1.4\n");

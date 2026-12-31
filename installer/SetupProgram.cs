@@ -10,13 +10,13 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Rust PDF Reader Setup")]
-[assembly: AssemblyDescription("Installer for Rust PDF Reader for Windows 11")]
-[assembly: AssemblyCompany("Rust PDF Reader Contributors")]
-[assembly: AssemblyProduct("Rust PDF Reader")]
-[assembly: AssemblyCopyright("Copyright (c) 2026 Rust PDF Reader Contributors")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyTitle("Rust Pdf Setup")]
+[assembly: AssemblyDescription("Installer for Rust Pdf for Windows 11")]
+[assembly: AssemblyCompany("Rust Pdf Contributors")]
+[assembly: AssemblyProduct("Rust Pdf")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Rust Pdf Contributors")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]
 
 namespace PdfReaderSetup
 {
@@ -114,24 +114,24 @@ namespace PdfReaderSetup
 
     internal static class InstallerEngine
     {
-        public const string AppName = "Rust PDF Reader";
-        public const string AppVersion = "2.0.0";
+        public const string AppName = "Rust Pdf";
+        public const string AppVersion = "3.0.0";
         public const string AppUserModelId = "RustPdfReader.Windows11";
-        public const string Publisher = "Rust PDF Reader Contributors";
-        public const string ExeName = "Rust PDF Reader.exe";
-        public const string UninstallerExeName = "Uninstall Rust PDF Reader.exe";
+        public const string Publisher = "Rust Pdf Contributors";
+        public const string ExeName = "Rust Pdf.exe";
+        public const string UninstallerExeName = "Uninstall Rust Pdf.exe";
         public const string ProgId = "RustPdfReader.Document.1";
         public const string UninstallRegSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustPdfReader";
 
         public static string GetDefaultInstallDir()
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(localAppData, @"Programs\Rust PDF Reader");
+            return Path.Combine(localAppData, @"Programs\Rust Pdf");
         }
 
         public static void StopRunningAppInstances()
         {
-            string[] names = new string[] { "Rust PDF Reader", "PDF Reader", "PdfReader" };
+            string[] names = new string[] { "Rust Pdf", "Rust PDF Reader", "PDF Reader", "PdfReader" };
             int myPid = Process.GetCurrentProcess().Id;
             for (int n = 0; n < names.Length; n++)
             {
@@ -293,7 +293,7 @@ namespace PdfReaderSetup
             {
                 string startMenuLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                    "Rust PDF Reader.lnk");
+                    "Rust Pdf.lnk");
                 CreateShortcut(startMenuLnk, exePath, installDir, icoPath, AppName);
             }
 
@@ -301,23 +301,23 @@ namespace PdfReaderSetup
             {
                 string desktopLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                    "Rust PDF Reader.lnk");
+                    "Rust Pdf.lnk");
                 CreateShortcut(desktopLnk, exePath, installDir, icoPath, AppName);
             }
 
             if (registerPdfAssociation)
             {
-                using (RegistryKey capKey = Registry.CurrentUser.CreateSubKey(@"Software\Rust PDF Reader\Capabilities"))
+                using (RegistryKey capKey = Registry.CurrentUser.CreateSubKey(@"Software\Rust Pdf\Capabilities"))
                 {
                     if (capKey != null)
                     {
                         capKey.SetValue("ApplicationName", AppName, RegistryValueKind.String);
-                        capKey.SetValue("ApplicationDescription", "Native Windows 11 Rust PDF Reader with XP-Pen stylus, OCR, Read Aloud, smooth highlighting, and live file viewing.", RegistryValueKind.String);
+                        capKey.SetValue("ApplicationDescription", "Native Windows 11 DirectX/wgpu Rust Pdf with GPU shaders, crash-safe sandboxing, interactive forms, true redaction, OCR, XP-Pen stylus & Mica chrome.", RegistryValueKind.String);
                         capKey.SetValue("ApplicationIcon", "\"" + icoPath + "\",0", RegistryValueKind.String);
                     }
                 }
 
-                using (RegistryKey faKey = Registry.CurrentUser.CreateSubKey(@"Software\Rust PDF Reader\Capabilities\FileAssociations"))
+                using (RegistryKey faKey = Registry.CurrentUser.CreateSubKey(@"Software\Rust Pdf\Capabilities\FileAssociations"))
                 {
                     if (faKey != null)
                     {
@@ -329,7 +329,7 @@ namespace PdfReaderSetup
                 {
                     if (regApps != null)
                     {
-                        regApps.SetValue(AppName, @"Software\Rust PDF Reader\Capabilities", RegistryValueKind.String);
+                        regApps.SetValue(AppName, @"Software\Rust Pdf\Capabilities", RegistryValueKind.String);
                     }
                 }
 
@@ -375,7 +375,7 @@ namespace PdfReaderSetup
                     }
                 }
 
-                using (RegistryKey appClass = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust PDF Reader.exe"))
+                using (RegistryKey appClass = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust Pdf.exe"))
                 {
                     if (appClass != null)
                     {
@@ -383,7 +383,7 @@ namespace PdfReaderSetup
                     }
                 }
 
-                using (RegistryKey appClassIcon = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust PDF Reader.exe\DefaultIcon"))
+                using (RegistryKey appClassIcon = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust Pdf.exe\DefaultIcon"))
                 {
                     if (appClassIcon != null)
                     {
@@ -391,7 +391,7 @@ namespace PdfReaderSetup
                     }
                 }
 
-                using (RegistryKey appSupported = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust PDF Reader.exe\SupportedTypes"))
+                using (RegistryKey appSupported = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust Pdf.exe\SupportedTypes"))
                 {
                     if (appSupported != null)
                     {
@@ -399,7 +399,7 @@ namespace PdfReaderSetup
                     }
                 }
 
-                using (RegistryKey appCmd = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust PDF Reader.exe\shell\open\command"))
+                using (RegistryKey appCmd = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Rust Pdf.exe\shell\open\command"))
                 {
                     if (appCmd != null)
                     {
@@ -408,7 +408,7 @@ namespace PdfReaderSetup
                 }
             }
 
-            using (RegistryKey appPaths = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\Rust PDF Reader.exe"))
+            using (RegistryKey appPaths = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\Rust Pdf.exe"))
             {
                 if (appPaths != null)
                 {
@@ -502,15 +502,20 @@ namespace PdfReaderSetup
             StopRunningAppInstances();
 
             // Remove shortcuts
+            TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Rust Pdf.lnk"));
+            TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Rust Pdf.lnk"));
             TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Rust PDF Reader.lnk"));
             TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Rust PDF Reader.lnk"));
             TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PDF Reader.lnk"));
             TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "PDF Reader.lnk"));
 
             // Remove HKCU registrations
+            TryDeleteSubKeyTree(@"Software\Rust Pdf");
             TryDeleteSubKeyTree(@"Software\Rust PDF Reader");
             TryDeleteSubKeyTree(@"Software\Classes\" + ProgId);
+            TryDeleteSubKeyTree(@"Software\Classes\Applications\Rust Pdf.exe");
             TryDeleteSubKeyTree(@"Software\Classes\Applications\Rust PDF Reader.exe");
+            TryDeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\App Paths\Rust Pdf.exe");
             TryDeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\App Paths\Rust PDF Reader.exe");
             TryDeleteSubKeyTree(UninstallRegSubKey);
 
@@ -663,7 +668,7 @@ namespace PdfReaderSetup
             headerPanel.Controls.Add(logoBox);
 
             Label titleLabel = new Label();
-            titleLabel.Text = "Install Rust PDF Reader";
+            titleLabel.Text = "Install Rust Pdf";
             titleLabel.Font = new Font("Segoe UI Semibold", 15F, FontStyle.Bold);
             titleLabel.ForeColor = Color.FromArgb(24, 24, 27);
             titleLabel.AutoSize = true;
@@ -731,14 +736,14 @@ namespace PdfReaderSetup
             Controls.Add(_openWithCheck);
 
             _launchCheck = new CheckBox();
-            _launchCheck.Text = "Launch Rust PDF Reader when setup finishes";
+            _launchCheck.Text = "Launch Rust Pdf when setup finishes";
             _launchCheck.Checked = true;
             _launchCheck.AutoSize = true;
             _launchCheck.Location = new Point(28, 260);
             Controls.Add(_launchCheck);
 
             _statusLabel = new Label();
-            _statusLabel.Text = "Ready to install self-contained Rust PDF Reader (no additional runtimes required).";
+            _statusLabel.Text = "Ready to install self-contained Rust Pdf v3.0 (no additional runtimes required).";
             _statusLabel.ForeColor = Color.FromArgb(80, 84, 90);
             _statusLabel.AutoEllipsis = true;
             _statusLabel.Location = new Point(26, 302);

@@ -10,12 +10,12 @@ use crate::models::{
     apply_pressure_curve, arrow_wings, compute_text_snap_quads, constrain_shape_end,
     extract_selected_text, smooth_ink_stroke, smooth_ink_stroke_weighted, Annotation,
     AnnotationKind, AppPrefs, CharBox, ContextAction, ContextMenuConfig, ContextMenuItem,
-    DragHandle, HighlighterMode, LinkDest, PageLink, PdfPt, PdfRect, Rgba, ShapeKind,
-    TextFontFamily, Tool, ZoomFitMode,
+    DragHandle, FormFieldInfo, FormFieldKind, HighlighterMode, LinkDest, PageLink, PdfPt, PdfRect,
+    Rgba, ShapeKind, TextFontFamily, Tool, ZoomFitMode,
 };
 use crate::pdf_engine::SearchHit;
 use crate::win11_style::{
-    commandbar_divider, fluent_acrylic_frame, icons, toolbar_icon_btn, FluentPalette,
+    commandbar_divider, fluent_acrylic_frame, icon_text, icons, toolbar_icon_btn, FluentPalette,
 };
 use crate::win_pen::{pen_snapshot, InputDevice};
 
@@ -72,6 +72,16 @@ pub enum ActiveDrag {
         page: usize,
         kind: ShapeKind,
         start: PdfPt,
+        current: PdfPt,
+    },
+    Redact {
+        page: usize,
+        start: PdfPt,
+        current: PdfPt,
+    },
+    Callout {
+        page: usize,
+        anchor: PdfPt,
         current: PdfPt,
     },
     MoveOrResize {
@@ -146,6 +156,9 @@ pub enum ReaderEvent {
     HighlightSelectedText,
     UnderlineSelectedText,
     ReadAloudSelectedText,
+    DefineSelectedText(Pos2),
+    ToggleStickyNote(u64),
+    OpenSignaturePad,
     ClickLink(LinkDest),
 }
 
@@ -224,9 +237,9 @@ pub fn paint_page_annotations(
         }
     }
 
-    // 2. Live annotations
+    // 2. Live annotations (respects 1-click Hide All Annotations toggle for active recall #15!)
     for annot in annotations {
-        if annot.is_deleted || annot.page_index != page_idx {
+        if prefs.hide_all_annotations || annot.is_deleted || annot.page_index != page_idx {
             continue;
         }
         match &annot.kind {
@@ -417,32 +430,117 @@ pub fn paint_page_annotations(
                     painter.text(base_pos + Vec2::new(0.65, 0.0), Align2::LEFT_TOP, text, fid, fg);
                 }
             }
-            AnnotationKind::StickyNote { pos, text, color } => {
+            AnnotationKind::StickyNote { pos, text, color, expanded } => {
                 let r = PdfRect::new(pos.x, pos.y, 24.0, 24.0).to_screen(origin, scale, page_w, page_h, rot);
-                painter.rect_filled(r, CornerRadius::same(6), color.to_color32());
+                // Compact sleek Windows 11 Sticky Note pin (never covers diagrams when collapsed! #16)
+                painter.circle_filled(
+                    r.center() + Vec2::new(0.0, 1.5),
+                    (r.width() * 0.52).clamp(9.0, 16.0),
+                    Color32::from_black_alpha(45),
+                );
+                painter.circle_filled(
+                    r.center(),
+                    (r.width() * 0.50).clamp(9.0, 15.0),
+                    color.to_color32(),
+                );
+                painter.circle_stroke(
+                    r.center(),
+                    (r.width() * 0.50).clamp(9.0, 15.0),
+                    Stroke::new(1.2_f32, Color32::WHITE),
+                );
                 painter.text(
                     r.center(),
                     Align2::CENTER_CENTER,
                     icons::NOTE,
-                    FontId::new((13.0 * scale).max(10.0), FontFamily::Name("FluentIcons".into())),
+                    FontId::new((12.0 * scale).clamp(9.5, 16.0), FontFamily::Name("FluentIcons".into())),
                     Color32::WHITE,
                 );
-                if selected_id == Some(annot.id) && !text.is_empty() {
-                    let tip = Rect::from_min_size(r.right_top() + Vec2::new(6.0, 0.0), Vec2::new(190.0, 54.0));
-                    painter.rect_filled(tip, CornerRadius::same(8), Color32::from_rgb(255, 249, 224));
+                // Subtle hover preview tooltip when collapsed
+                let hover_open = ctx
+                    .input(|i| i.pointer.hover_pos())
+                    .is_some_and(|hp| r.expand(4.0).contains(hp));
+                if !*expanded && hover_open && !text.trim().is_empty() {
+                    let preview: String = text.chars().take(120).collect();
+                    let tip = Rect::from_min_size(r.right_top() + Vec2::new(8.0, -4.0), Vec2::new(204.0, 56.0));
+                    painter.rect_filled(tip, CornerRadius::same(8), Color32::from_rgba_unmultiplied(255, 250, 228, 242));
                     painter.rect_stroke(
                         tip,
                         CornerRadius::same(8),
-                        Stroke::new(1.0_f32, color.to_color32()),
+                        Stroke::new(1.2_f32, color.to_color32()),
                         egui::StrokeKind::Inside,
                     );
                     painter.text(
                         tip.left_top() + Vec2::new(8.0, 6.0),
                         Align2::LEFT_TOP,
-                        text,
-                        FontId::proportional(12.5),
-                        Color32::from_rgb(28, 30, 36),
+                        preview,
+                        FontId::proportional(11.5),
+                        Color32::from_rgb(32, 30, 26),
                     );
+                }
+            }
+            AnnotationKind::Callout {
+                rect,
+                anchor,
+                text,
+                color,
+                font_size,
+                bg_color,
+            } => {
+                // Leader arrow from box nearest edge to anchor tip (#16)
+                let start = PdfPt::new(
+                    anchor.x.clamp(rect.x, rect.x + rect.w),
+                    anchor.y.clamp(rect.y, rect.y + rect.h),
+                );
+                let p0 = start.to_screen(origin, scale, page_w, page_h, rot);
+                let p1 = anchor.to_screen(origin, scale, page_w, page_h, rot);
+                let col = color.to_color32();
+                let st = Stroke::new((1.6 * scale).max(1.2), col);
+                painter.line_segment([p0, p1], st);
+                let (lw, rw) = arrow_wings(start, *anchor, 10.0);
+                painter.line_segment([p1, lw.to_screen(origin, scale, page_w, page_h, rot)], st);
+                painter.line_segment([p1, rw.to_screen(origin, scale, page_w, page_h, rot)], st);
+                if selected_id == Some(annot.id) {
+                    painter.circle_filled(p1, 5.0, Color32::WHITE);
+                    painter.circle_stroke(p1, 5.0, Stroke::new(1.8_f32, Color32::from_rgb(96, 205, 255)));
+                }
+
+                if editing_freetext_id == Some(annot.id) {
+                    continue;
+                }
+                let sr = rect.to_screen(origin, scale, page_w, page_h, rot);
+                let bg = bg_color
+                    .map(|b| b.to_color32())
+                    .unwrap_or(Color32::from_rgba_unmultiplied(255, 252, 236, 238));
+                painter.rect_filled(sr, CornerRadius::same(7), bg);
+                painter.rect_stroke(sr, CornerRadius::same(7), Stroke::new(1.2_f32, col), egui::StrokeKind::Inside);
+                painter.text(
+                    sr.left_top() + Vec2::new(6.0, 5.0),
+                    Align2::LEFT_TOP,
+                    text,
+                    FontId::proportional((*font_size * scale).max(9.0)),
+                    col,
+                );
+            }
+            AnnotationKind::Redaction { rect, applied } => {
+                let sr = rect.to_screen(origin, scale, page_w, page_h, rot);
+                if *applied {
+                    painter.rect_filled(sr, CornerRadius::ZERO, Color32::BLACK);
+                } else {
+                    painter.rect_filled(sr, CornerRadius::same(2), Color32::from_rgba_unmultiplied(20, 20, 22, 185));
+                    let red = Stroke::new(1.6_f32, Color32::from_rgb(239, 68, 68));
+                    draw_dashed_segment(painter, sr.left_top(), sr.right_top(), red, 6.0, 4.0);
+                    draw_dashed_segment(painter, sr.right_top(), sr.right_bottom(), red, 6.0, 4.0);
+                    draw_dashed_segment(painter, sr.right_bottom(), sr.left_bottom(), red, 6.0, 4.0);
+                    draw_dashed_segment(painter, sr.left_bottom(), sr.left_top(), red, 6.0, 4.0);
+                    if sr.width() > 48.0 && sr.height() > 14.0 {
+                        painter.text(
+                            sr.center(),
+                            Align2::CENTER_CENTER,
+                            "REDACT",
+                            FontId::proportional(10.0),
+                            Color32::from_rgb(255, 160, 160),
+                        );
+                    }
                 }
             }
             AnnotationKind::ImageStamp { rect, png_bytes, .. } => {
@@ -678,6 +776,32 @@ pub fn paint_page_annotations(
                 prefs.shape_opacity,
             );
         }
+        ActiveDrag::Redact {
+            page,
+            start,
+            current,
+        } if *page == page_idx => {
+            let sr = PdfRect::from_points(*start, *current).to_screen(origin, scale, page_w, page_h, rot);
+            painter.rect_filled(sr, CornerRadius::same(2), Color32::from_rgba_unmultiplied(20, 20, 22, 165));
+            let red = Stroke::new(1.6_f32, Color32::from_rgb(239, 68, 68));
+            draw_dashed_segment(painter, sr.left_top(), sr.right_top(), red, 6.0, 4.0);
+            draw_dashed_segment(painter, sr.right_top(), sr.right_bottom(), red, 6.0, 4.0);
+            draw_dashed_segment(painter, sr.right_bottom(), sr.left_bottom(), red, 6.0, 4.0);
+            draw_dashed_segment(painter, sr.left_bottom(), sr.left_top(), red, 6.0, 4.0);
+        }
+        ActiveDrag::Callout {
+            page,
+            anchor,
+            current,
+        } if *page == page_idx => {
+            let p0 = anchor.to_screen(origin, scale, page_w, page_h, rot);
+            let p1 = current.to_screen(origin, scale, page_w, page_h, rot);
+            let col = prefs.shape_color.to_color32();
+            painter.line_segment([p1, p0], Stroke::new(1.6_f32, col));
+            let box_r = Rect::from_min_size(p1, Vec2::new(170.0 * scale, 48.0 * scale));
+            painter.rect_filled(box_r, CornerRadius::same(7), Color32::from_rgba_unmultiplied(255, 252, 236, 220));
+            painter.rect_stroke(box_r, CornerRadius::same(7), Stroke::new(1.2_f32, col), egui::StrokeKind::Inside);
+        }
         _ => {}
     }
 
@@ -756,9 +880,17 @@ pub fn paint_page_annotations(
                             | Tool::Highlight1
                             | Tool::Highlight2
                             | Tool::Underline1
+                            | Tool::Redact
                     );
                 if show_nib {
-                    if stylus_erasing || active_tool == Tool::Eraser {
+                    if active_tool == Tool::Redact {
+                        painter.rect_stroke(
+                            Rect::from_center_size(hover_pos, Vec2::new(16.0, 12.0)),
+                            CornerRadius::same(2),
+                            Stroke::new(1.5_f32, Color32::from_rgb(239, 68, 68)),
+                            egui::StrokeKind::Outside,
+                        );
+                    } else if stylus_erasing || active_tool == Tool::Eraser {
                         let r = (10.0 * scale).clamp(7.0, 18.0);
                         painter.circle_stroke(
                             hover_pos,
@@ -1064,14 +1196,14 @@ pub fn handle_page_pointer(
         long_press.started_at = None;
     }
 
-    // Double-click any FreeText in Select mode to re-edit immediately
+    // Double-click any FreeText or Callout in Select mode to re-edit immediately
     if resp.double_clicked_by(egui::PointerButton::Primary) && active_tool == Tool::Select {
         if let Some(sp) = pointer_pos {
             let pt = PdfPt::from_screen(sp, origin, scale, page_w, page_h, rot);
             if let Some(a) = annotations.iter().rev().find(|a| {
                 a.page_index == page_idx
                     && !a.is_deleted
-                    && matches!(a.kind, AnnotationKind::FreeText { .. })
+                    && matches!(a.kind, AnnotationKind::FreeText { .. } | AnnotationKind::Callout { .. })
                     && a.hit_test(pt, hit_radius)
             }) {
                 events.push(ReaderEvent::EditExistingFreeText(a.id));
@@ -1249,12 +1381,27 @@ pub fn handle_page_pointer(
                             is_deleted: false,
                             kind: AnnotationKind::StickyNote {
                                 pos: pt,
-                                text: "Note".into(),
+                                text: String::new(),
                                 color: Rgba::ORANGE_NOTE,
+                                expanded: true,
                             },
                         },
                         "Add Sticky Note".into(),
                     ));
+                }
+                Tool::Callout => {
+                    *active_drag = ActiveDrag::Callout {
+                        page: page_idx,
+                        anchor: pt,
+                        current: pt,
+                    };
+                }
+                Tool::Redact => {
+                    *active_drag = ActiveDrag::Redact {
+                        page: page_idx,
+                        start: pt,
+                        current: pt,
+                    };
                 }
             }
         }
@@ -1278,6 +1425,11 @@ pub fn handle_page_pointer(
                         .iter()
                         .rev()
                         .find(|a| a.page_index == page_idx && a.hit_test(pt, hit_radius * 0.75));
+                    if let Some(a) = hit {
+                        if matches!(a.kind, AnnotationKind::StickyNote { .. }) {
+                            events.push(ReaderEvent::ToggleStickyNote(a.id));
+                        }
+                    }
                     events.push(ReaderEvent::SelectAnnotation(hit.map(|a| a.id)));
                 }
                 Tool::Eraser => {
@@ -1299,8 +1451,9 @@ pub fn handle_page_pointer(
                             is_deleted: false,
                             kind: AnnotationKind::StickyNote {
                                 pos: pt,
-                                text: "Note".into(),
+                                text: String::new(),
                                 color: Rgba::ORANGE_NOTE,
+                                expanded: true,
                             },
                         },
                         "Add Sticky Note".into(),
@@ -1385,7 +1538,9 @@ pub fn handle_page_pointer(
                         }
                     }
                 }
-                ActiveDrag::Shape { current, .. } => *current = pt,
+                ActiveDrag::Shape { current, .. }
+                | ActiveDrag::Redact { current, .. }
+                | ActiveDrag::Callout { current, .. } => *current = pt,
                 ActiveDrag::MoveOrResize {
                     annot_id,
                     handle,
@@ -1662,6 +1817,55 @@ pub fn handle_page_pointer(
                     events.push(ReaderEvent::SelectAnnotation(Some(id)));
                 }
             }
+            ActiveDrag::Redact { page, start, current } => {
+                let rect = PdfRect::from_points(start, current);
+                if rect.w >= 6.0 && rect.h >= 6.0 {
+                    let id = *next_annot_id;
+                    *next_annot_id += 1;
+                    events.push(ReaderEvent::AddAnnotation(
+                        Annotation {
+                            id,
+                            page_index: page,
+                            native_annot_index: None,
+                            is_new: true,
+                            is_modified: false,
+                            is_deleted: false,
+                            kind: AnnotationKind::Redaction { rect, applied: false },
+                        },
+                        "Mark Redaction".into(),
+                    ));
+                    events.push(ReaderEvent::SelectAnnotation(Some(id)));
+                }
+            }
+            ActiveDrag::Callout { page, anchor, current } => {
+                let box_pos = if (current.x - anchor.x).hypot(current.y - anchor.y) < 14.0 {
+                    PdfPt::new(anchor.x + 36.0, (anchor.y - 44.0).max(16.0))
+                } else {
+                    current
+                };
+                let id = *next_annot_id;
+                *next_annot_id += 1;
+                events.push(ReaderEvent::AddAnnotation(
+                    Annotation {
+                        id,
+                        page_index: page,
+                        native_annot_index: None,
+                        is_new: true,
+                        is_modified: false,
+                        is_deleted: false,
+                        kind: AnnotationKind::Callout {
+                            rect: PdfRect::new(box_pos.x, box_pos.y, 180.0, 48.0),
+                            anchor,
+                            text: String::new(),
+                            color: prefs.shape_color,
+                            font_size: 13.5,
+                            bg_color: Some(Rgba::new(255, 252, 236, 240)),
+                        },
+                    },
+                    "Add Callout".into(),
+                ));
+                events.push(ReaderEvent::EditExistingFreeText(id));
+            }
             ActiveDrag::MoveOrResize { .. }
             | ActiveDrag::TouchPan { .. }
             | ActiveDrag::StylusErase
@@ -1688,6 +1892,60 @@ pub fn draw_inline_freetext_editor(
     events: &mut Vec<ReaderEvent>,
 ) {
     let annot_id = annot.id;
+    // Also support inline editing of Callout text boxes (#16)!
+    if let AnnotationKind::Callout {
+        rect,
+        text,
+        color,
+        font_size,
+        bg_color,
+        ..
+    } = &mut annot.kind
+    {
+        let screen_rect = rect.to_screen(origin, scale, page_w, page_h, rot);
+        Area::new(Id::new(("win11_callout_edit", annot_id)))
+            .fixed_pos(screen_rect.left_top())
+            .order(Order::Foreground)
+            .show(ctx, |ui| {
+                let bg = bg_color
+                    .map(|b| b.to_color32())
+                    .unwrap_or(Color32::from_rgba_unmultiplied(255, 252, 236, 244));
+                egui::Frame::NONE
+                    .fill(bg)
+                    .stroke(Stroke::new(1.4_f32, p.accent))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::same(6))
+                    .show(ui, |ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::multiline(text)
+                                .font(FontId::proportional((*font_size * scale).max(11.0)))
+                                .text_color(color.to_color32())
+                                .frame(false)
+                                .hint_text("Type callout note...")
+                                .desired_width(screen_rect.width().max(170.0))
+                                .desired_rows(2),
+                        );
+                        if *just_created {
+                            resp.request_focus();
+                            *just_created = false;
+                        }
+                        if resp.changed() {
+                            *dirty = true;
+                            rect.h = (resp.rect.height() / scale.max(0.25) + 14.0).max(38.0);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Done").clicked() {
+                                events.push(ReaderEvent::CommitWriteText);
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                events.push(ReaderEvent::DeleteAnnotation(annot_id));
+                            }
+                        });
+                    });
+            });
+        return;
+    }
+
     let AnnotationKind::FreeText {
         rect,
         text,
@@ -1856,6 +2114,187 @@ fn tool_glyph_and_underline(tool: Tool, prefs: &AppPrefs, is_dark: bool) -> (&'s
         Tool::Arrow => (icons::ARROW_RIGHT, Some(prefs.shape_color.opaque())),
         Tool::WriteText => (icons::TEXT, None),
         Tool::StickyNote => (icons::NOTE, Some(Rgba::ORANGE_NOTE.opaque())),
+        Tool::Callout => (icons::CALLOUT, Some(prefs.shape_color.opaque())),
+        Tool::Redact => (icons::REDACT, Some(Rgba::RED_INK.opaque())),
+    }
+}
+
+/// Renders collapsible, inline-editable Sticky Note popups when expanded on a page (#16).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_expanded_sticky_notes(
+    ctx: &egui::Context,
+    origin: Pos2,
+    scale: f32,
+    page_w: f32,
+    page_h: f32,
+    rot: u16,
+    page_idx: usize,
+    annotations: &mut [Annotation],
+    dirty: &mut bool,
+    p: &FluentPalette,
+    events: &mut Vec<ReaderEvent>,
+) {
+    for annot in annotations.iter_mut() {
+        if annot.is_deleted || annot.page_index != page_idx {
+            continue;
+        }
+        let aid = annot.id;
+        let AnnotationKind::StickyNote {
+            pos,
+            text,
+            color,
+            expanded,
+        } = &mut annot.kind
+        else {
+            continue;
+        };
+        if !*expanded {
+            continue;
+        }
+        let pin_r = PdfRect::new(pos.x, pos.y, 24.0, 24.0).to_screen(origin, scale, page_w, page_h, rot);
+        let screen = ctx.screen_rect();
+        let card_pos = Pos2::new(
+            (pin_r.right() + 8.0).clamp(12.0, (screen.right() - 248.0).max(12.0)),
+            (pin_r.top() - 6.0).clamp(52.0, (screen.bottom() - 150.0).max(52.0)),
+        );
+        Area::new(Id::new(("win11_sticky_popup", aid)))
+            .fixed_pos(card_pos)
+            .order(Order::Foreground)
+            .show(ctx, |ui| {
+                fluent_acrylic_frame(p, 10, 10, 8).show(ui, |ui| {
+                    ui.set_width(222.0);
+                    ui.horizontal(|ui| {
+                        ui.label(icon_text(icons::NOTE, 13.0, color.opaque()));
+                        ui.label(RichText::new("Sticky Note").strong().size(12.0).color(p.text_primary));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new(icon_text(icons::CANCEL, 10.0, p.text_secondary)).frame(false))
+                                .on_hover_text("Collapse note")
+                                .clicked()
+                            {
+                                *expanded = false;
+                            }
+                            if ui
+                                .add(egui::Button::new(icon_text(icons::TRASH, 10.5, p.danger)).frame(false))
+                                .on_hover_text("Delete sticky note")
+                                .clicked()
+                            {
+                                events.push(ReaderEvent::DeleteAnnotation(aid));
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let resp = ui.add(
+                        egui::TextEdit::multiline(text)
+                            .desired_width(218.0)
+                            .desired_rows(3)
+                            .hint_text("Write your study note..."),
+                    );
+                    if resp.changed() {
+                        *dirty = true;
+                        annot.is_modified = true;
+                    }
+                });
+            });
+    }
+}
+
+/// Interactive AcroForm Overlay (#13): renders native Text inputs, Checkboxes, Radios, ComboBoxes
+/// and clickable Signature boxes directly on top of PDF form widgets!
+#[allow(clippy::too_many_arguments)]
+pub fn draw_page_form_fields(
+    ctx: &egui::Context,
+    origin: Pos2,
+    scale: f32,
+    page_w: f32,
+    page_h: f32,
+    rot: u16,
+    page_idx: usize,
+    fields: &mut [FormFieldInfo],
+    dirty: &mut bool,
+    p: &FluentPalette,
+    events: &mut Vec<ReaderEvent>,
+) {
+    let screen = ctx.screen_rect();
+    for field in fields.iter_mut() {
+        if field.page_index != page_idx {
+            continue;
+        }
+        let sr = field.rect.to_screen(origin, scale, page_w, page_h, rot);
+        if !screen.intersects(sr) || sr.width() < 8.0 || sr.height() < 8.0 {
+            continue;
+        }
+        let fid = Id::new(("acroform", page_idx, field.annot_index));
+        Area::new(fid)
+            .fixed_pos(sr.min)
+            .order(Order::Middle)
+            .show(ctx, |ui| {
+                ui.set_min_size(sr.size());
+                ui.set_max_size(sr.size());
+                match field.kind {
+                    FormFieldKind::Text => {
+                        let resp = ui.add_enabled(
+                            !field.read_only,
+                            egui::TextEdit::singleline(&mut field.text_value)
+                                .desired_width(sr.width().max(24.0))
+                                .font(FontId::proportional((sr.height() * 0.62).clamp(9.0, 16.0)))
+                                .hint_text(&field.name),
+                        );
+                        if resp.changed() {
+                            field.modified = true;
+                            *dirty = true;
+                        }
+                    }
+                    FormFieldKind::Checkbox | FormFieldKind::Radio => {
+                        if ui
+                            .add_enabled(!field.read_only, egui::Checkbox::without_text(&mut field.checked))
+                            .on_hover_text(&field.name)
+                            .changed()
+                        {
+                            field.modified = true;
+                            *dirty = true;
+                        }
+                    }
+                    FormFieldKind::ComboBox | FormFieldKind::ListBox => {
+                        egui::ComboBox::from_id_salt(("acro_combo", page_idx, field.annot_index))
+                            .width(sr.width().max(64.0))
+                            .selected_text(if field.text_value.is_empty() {
+                                field.name.as_str()
+                            } else {
+                                field.text_value.as_str()
+                            })
+                            .show_ui(ui, |ui| {
+                                for opt in &field.options {
+                                    if ui
+                                        .selectable_value(&mut field.text_value, opt.clone(), opt)
+                                        .changed()
+                                    {
+                                        field.modified = true;
+                                        *dirty = true;
+                                    }
+                                }
+                            });
+                    }
+                    FormFieldKind::Signature => {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!("{} Sign", icons::SIGNATURE))
+                                        .size(11.0)
+                                        .color(p.accent),
+                                )
+                                .fill(p.accent.gamma_multiply(0.10))
+                                .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.6)))
+                                .min_size(sr.size()),
+                            )
+                            .on_hover_text("Click to sign with XP-Pen or saved signature")
+                            .clicked()
+                        {
+                            events.push(ReaderEvent::OpenSignaturePad);
+                        }
+                    }
+                }
+            });
     }
 }
 
@@ -1876,9 +2315,18 @@ pub fn draw_floating_annotation_bar(
     let btn_h = if touch { 40.0_f32 } else { 34.0_f32 };
     let pill_r = if touch { 25u8 } else { 22u8 };
     let slots = prefs.shortcut_slots;
+    // Automatically shift left slightly on compact/high-DPI viewports so the floating
+    // annotation bar never overlaps the bottom-right Floating Mini-Status Capsule (#27).
+    let screen_w = ctx.screen_rect().width();
+    let est_half_w = if touch { 252.0_f32 } else { 218.0_f32 };
+    let capsule_reserved = if touch { 320.0_f32 } else { 292.0_f32 };
+    let auto_shift_x = ((screen_w - capsule_reserved) - (screen_w * 0.5 + est_half_w)).min(0.0);
 
     let bar_resp = Area::new(Id::new("win11_floating_quick_bar"))
-        .anchor(Align2::CENTER_BOTTOM, Vec2::new(bar_offset.x, -20.0 + bar_offset.y))
+        .anchor(
+            Align2::CENTER_BOTTOM,
+            Vec2::new(auto_shift_x + bar_offset.x, -20.0 + bar_offset.y),
+        )
         .order(Order::Foreground)
         .show(ctx, |ui| {
             fluent_acrylic_frame(p, pill_r, 8, 5).show(ui, |ui| {
@@ -2252,9 +2700,12 @@ pub fn draw_radial_quick_wheel(
     }
 }
 
-/// Bottom-Right Floating Acrylic Zoom Pill (`−  108%  +  |  FitW  FitP`).
+/// Bottom-Right Floating Glassmorphic Mini-Status Capsule (`Page 14 / 320 · 115% · − + · FitW · FitP`) (#27).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_floating_zoom_bar(
     ctx: &egui::Context,
+    current_page: usize,
+    total_pages: usize,
     zoom_percent: u32,
     fit_mode: ZoomFitMode,
     p: &FluentPalette,
@@ -2262,13 +2713,22 @@ pub fn draw_floating_zoom_bar(
     events: &mut Vec<ReaderEvent>,
 ) {
     let h = if touch_mode { 36.0 } else { 30.0 };
+    let pill_r = if touch_mode { 22u8 } else { 19u8 };
     Area::new(Id::new("win11_floating_zoom_bar"))
-        .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-22.0, -20.0))
+        .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-22.0, -18.0))
         .order(Order::Foreground)
         .show(ctx, |ui| {
-            fluent_acrylic_frame(p, 20, 8, 4).show(ui, |ui| {
+            fluent_acrylic_frame(p, pill_r, 10, 4).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if total_pages > 0 {
+                        ui.label(
+                            RichText::new(format!("Page {} / {total_pages}", current_page + 1))
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                        commandbar_divider(ui, p, 16.0);
+                    }
                     if toolbar_icon_btn(ui, icons::MINUS, false, true, p, touch_mode, "Zoom out (Ctrl+-)").clicked() {
                         events.push(ReaderEvent::ZoomOut);
                     }
@@ -2292,7 +2752,7 @@ pub fn draw_floating_zoom_bar(
                     if toolbar_icon_btn(ui, icons::ADD, false, true, p, touch_mode, "Zoom in (Ctrl++)").clicked() {
                         events.push(ReaderEvent::ZoomIn);
                     }
-                    commandbar_divider(ui, p, 18.0);
+                    commandbar_divider(ui, p, 16.0);
                     if toolbar_icon_btn(
                         ui,
                         icons::FIT_WIDTH,
@@ -2780,6 +3240,23 @@ pub fn draw_text_selection_pill(
                         .clicked()
                     {
                         events.push(ReaderEvent::ReadAloudSelectedText);
+                    }
+                    commandbar_divider(ui, p, 16.0);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("{}  Define", icons::DEFINE))
+                                    .size(12.0)
+                                    .color(p.text_primary),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6)),
+                        )
+                        .on_hover_text("Instant definition & translate lookup")
+                        .clicked()
+                    {
+                        events.push(ReaderEvent::DefineSelectedText(pos));
                     }
                 });
             });

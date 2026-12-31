@@ -5,7 +5,7 @@ use egui::{
     Rect, RichText, Sense, Shadow, Stroke, Vec2, Visuals,
 };
 
-use crate::models::AppTheme;
+use crate::models::{AppTheme, MicaBackdrop, PalettePreset};
 
 /// Genuine Windows 11 Segoe Fluent Icons (`SegoeIcons.ttf`) — every codepoint verified present.
 #[allow(dead_code)]
@@ -77,6 +77,18 @@ pub mod icons {
     pub const OCR: &str = "\u{E8C1}";
     pub const EXPORT: &str = "\u{EDE1}";
     pub const SETTINGS: &str = "\u{E713}";
+    pub const EYE: &str = "\u{E7B3}";
+    pub const EYE_OFF: &str = "\u{ED1A}";
+    pub const REDACT: &str = "\u{F405}";
+    pub const SHIELD: &str = "\u{E83D}";
+    pub const COMMAND: &str = "\u{E756}";
+    pub const RULER: &str = "\u{ED5E}";
+    pub const SIGNATURE: &str = "\u{EE56}";
+    pub const UPDATE: &str = "\u{E895}";
+    pub const DIAGNOSTICS: &str = "\u{E9D9}";
+    pub const CALLOUT: &str = "\u{E8BD}";
+    pub const DEFINE: &str = "\u{E82D}";
+    pub const BATTERY: &str = "\u{E83F}";
     pub const CAPTION_MIN: &str = "\u{E921}";
     pub const CAPTION_MAX: &str = "\u{E922}";
     pub const CAPTION_RESTORE: &str = "\u{E923}";
@@ -110,7 +122,19 @@ pub struct FluentPalette {
 
 impl FluentPalette {
     pub fn for_theme(theme: AppTheme) -> Self {
-        match theme {
+        Self::for_theme_and_preset(theme, PalettePreset::CrystallineTeal, None, None)
+    }
+
+    /// Resolves authentic Windows 11 Fluent palette honoring live System Accent Sync (#20),
+    /// curated presets (Crystalline Teal, Warm Paper, Midnight Slate, True OLED Black),
+    /// and optional Book-Cover Ambient Backdrop Tinting (#25)!
+    pub fn for_theme_and_preset(
+        theme: AppTheme,
+        preset: PalettePreset,
+        system_accent: Option<Color32>,
+        ambient_cover_tint: Option<[u8; 3]>,
+    ) -> Self {
+        let mut p = match theme {
             AppTheme::Light => Self {
                 titlebar_strip: Color32::from_rgb(238, 238, 238),
                 commandbar_bg: Color32::from_rgb(251, 251, 251),
@@ -121,7 +145,7 @@ impl FluentPalette {
                 control_bg: Color32::from_rgb(255, 255, 255),
                 control_hover: Color32::from_rgb(236, 236, 236),
                 control_active: Color32::from_rgb(226, 226, 226),
-                acrylic_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 246),
+                acrylic_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 242),
                 border_subtle: Color32::from_rgb(229, 229, 229),
                 border_strong: Color32::from_rgb(209, 209, 209),
                 divider: Color32::from_rgb(220, 220, 220),
@@ -143,7 +167,7 @@ impl FluentPalette {
                 control_bg: Color32::from_rgb(250, 244, 233),
                 control_hover: Color32::from_rgb(236, 226, 206),
                 control_active: Color32::from_rgb(225, 213, 190),
-                acrylic_bg: Color32::from_rgba_unmultiplied(249, 243, 231, 247),
+                acrylic_bg: Color32::from_rgba_unmultiplied(249, 243, 231, 244),
                 border_subtle: Color32::from_rgb(220, 209, 188),
                 border_strong: Color32::from_rgb(198, 185, 162),
                 divider: Color32::from_rgb(212, 200, 178),
@@ -165,7 +189,7 @@ impl FluentPalette {
                 control_bg: Color32::from_rgb(51, 51, 51),
                 control_hover: Color32::from_rgb(60, 60, 60),
                 control_active: Color32::from_rgb(46, 46, 46),
-                acrylic_bg: Color32::from_rgba_unmultiplied(38, 38, 38, 245),
+                acrylic_bg: Color32::from_rgba_unmultiplied(38, 38, 38, 242),
                 border_subtle: Color32::from_rgb(56, 56, 56),
                 border_strong: Color32::from_rgb(74, 74, 74),
                 divider: Color32::from_rgb(66, 66, 66),
@@ -177,8 +201,106 @@ impl FluentPalette {
                 danger: Color32::from_rgb(255, 153, 164),
                 is_dark: true,
             },
+        };
+
+        // Apply curated aesthetic preset overrides (#20)
+        match preset {
+            PalettePreset::SystemAccent => {
+                if let Some(sys) = system_accent {
+                    let (acc, txt) = adapt_accent_contrast(sys, p.is_dark);
+                    p.accent = acc;
+                    p.accent_text = txt;
+                }
+            }
+            PalettePreset::CrystallineTeal => {}
+            PalettePreset::WarmPaper => {
+                if !p.is_dark {
+                    p.titlebar_strip = Color32::from_rgb(236, 229, 214);
+                    p.commandbar_bg = Color32::from_rgb(249, 244, 234);
+                    p.canvas_bg = Color32::from_rgb(242, 236, 223);
+                    p.sidebar_bg = Color32::from_rgb(246, 240, 229);
+                    p.card_bg = Color32::from_rgb(253, 250, 242);
+                    p.accent = Color32::from_rgb(142, 84, 34);
+                    p.accent_text = Color32::WHITE;
+                } else {
+                    p.accent = Color32::from_rgb(235, 186, 122);
+                    p.accent_text = Color32::from_rgb(26, 20, 14);
+                }
+            }
+            PalettePreset::MidnightSlate => {
+                if p.is_dark {
+                    p.titlebar_strip = Color32::from_rgb(18, 23, 34);
+                    p.commandbar_bg = Color32::from_rgb(25, 32, 46);
+                    p.canvas_bg = Color32::from_rgb(15, 20, 30);
+                    p.sidebar_bg = Color32::from_rgb(22, 28, 41);
+                    p.card_bg = Color32::from_rgb(31, 40, 56);
+                    p.control_bg = Color32::from_rgb(37, 47, 66);
+                    p.control_hover = Color32::from_rgb(47, 59, 82);
+                    p.acrylic_bg = Color32::from_rgba_unmultiplied(24, 31, 45, 244);
+                    p.border_subtle = Color32::from_rgb(48, 60, 82);
+                    p.accent = Color32::from_rgb(96, 165, 250);
+                    p.accent_text = Color32::from_rgb(12, 18, 28);
+                } else {
+                    p.canvas_bg = Color32::from_rgb(241, 245, 249);
+                    p.accent = Color32::from_rgb(37, 99, 235);
+                    p.accent_text = Color32::WHITE;
+                }
+            }
+            PalettePreset::OledBlack => {
+                if p.is_dark {
+                    p.titlebar_strip = Color32::from_rgb(8, 8, 10);
+                    p.commandbar_bg = Color32::from_rgb(14, 14, 16);
+                    p.canvas_bg = Color32::from_rgb(0, 0, 0);
+                    p.sidebar_bg = Color32::from_rgb(10, 10, 12);
+                    p.card_bg = Color32::from_rgb(18, 18, 21);
+                    p.card_preview_bg = Color32::from_rgb(10, 10, 12);
+                    p.control_bg = Color32::from_rgb(24, 24, 28);
+                    p.control_hover = Color32::from_rgb(36, 36, 42);
+                    p.acrylic_bg = Color32::from_rgba_unmultiplied(16, 16, 19, 246);
+                    p.border_subtle = Color32::from_rgb(34, 34, 40);
+                    p.border_strong = Color32::from_rgb(54, 54, 62);
+                    p.accent = Color32::from_rgb(56, 224, 238);
+                    p.accent_text = Color32::from_rgb(6, 10, 12);
+                }
+            }
         }
+
+        // Subtle Book-Cover Ambient Backdrop Tint (#25)
+        if let Some(tint) = ambient_cover_tint {
+            let weight = if p.is_dark { 0.045 } else { 0.035 };
+            p.canvas_bg = crate::gpu_shader::blend_ambient_canvas(p.canvas_bg, tint, weight);
+        }
+
+        p
     }
+}
+
+fn adapt_accent_contrast(c: Color32, is_dark: bool) -> (Color32, Color32) {
+    let r = c.r() as f32;
+    let g = c.g() as f32;
+    let b = c.b() as f32;
+    let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+    let adj = if is_dark && lum < 0.45 {
+        // Gently lift dark accent colors so they pop cleanly on dark Fluent surfaces
+        let boost = (0.58 - lum) * 255.0;
+        Color32::from_rgb(
+            (r + boost).min(255.0) as u8,
+            (g + boost).min(255.0) as u8,
+            (b + boost).min(255.0) as u8,
+        )
+    } else if !is_dark && lum > 0.68 {
+        // Deepen very bright accents so white text stays WCAG-AA legible
+        Color32::from_rgb((r * 0.72) as u8, (g * 0.72) as u8, (b * 0.72) as u8)
+    } else {
+        c
+    };
+    let final_lum = (0.299 * adj.r() as f32 + 0.587 * adj.g() as f32 + 0.114 * adj.b() as f32) / 255.0;
+    let txt = if final_lum > 0.58 {
+        Color32::from_rgb(16, 18, 22)
+    } else {
+        Color32::WHITE
+    };
+    (adj, txt)
 }
 
 /// Loads real Windows 11 Segoe UI + Georgia Serif + Consolas Mono + Segoe Fluent Icons into egui.
@@ -244,9 +366,8 @@ pub fn install_windows11_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Applies authentic Windows 11 Fluent visuals (Light, Sepia, or Dark).
-pub fn apply_windows11_theme(ctx: &egui::Context, theme: AppTheme, touch_mode: bool) {
-    let p = FluentPalette::for_theme(theme);
+/// Applies authentic Windows 11 Fluent visuals honoring theme, preset & live Windows accent (#20).
+pub fn apply_windows11_theme_with_palette(ctx: &egui::Context, theme: AppTheme, p: &FluentPalette, touch_mode: bool) {
     let mut visuals = match theme {
         AppTheme::Dark => Visuals::dark(),
         AppTheme::Light | AppTheme::Sepia => Visuals::light(),
@@ -314,8 +435,16 @@ pub fn apply_windows11_theme(ctx: &egui::Context, theme: AppTheme, touch_mode: b
     });
 }
 
+/// Backward-compatible theme helper.
+#[allow(dead_code)]
+pub fn apply_windows11_theme(ctx: &egui::Context, theme: AppTheme, touch_mode: bool) {
+    let p = FluentPalette::for_theme(theme);
+    apply_windows11_theme_with_palette(ctx, theme, &p, touch_mode);
+}
+
+/// Applies true native Windows 11 Mica / Mica Alt / Acrylic backdrop + rounded corners via DWM (#19).
 #[cfg(windows)]
-pub fn apply_win11_dwm_chrome(hwnd_raw: isize, theme: AppTheme) {
+pub fn apply_win11_dwm_chrome(hwnd_raw: isize, theme: AppTheme, backdrop: MicaBackdrop) {
     use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     use windows_sys::Win32::UI::Controls::MARGINS;
 
@@ -324,6 +453,13 @@ pub fn apply_win11_dwm_chrome(hwnd_raw: isize, theme: AppTheme) {
     }
     let hwnd = hwnd_raw as *mut core::ffi::c_void;
     let dark_mode: i32 = if theme == AppTheme::Dark { 1 } else { 0 };
+    // DWMWA_SYSTEMBACKDROP_TYPE (38): 1=None, 2=MainWindow(Mica), 3=TransientWindow(Acrylic), 4=TabbedWindow(MicaAlt)
+    let backdrop_type: i32 = match backdrop {
+        MicaBackdrop::Off => 1,
+        MicaBackdrop::Mica => 2,
+        MicaBackdrop::Acrylic => 3,
+        MicaBackdrop::MicaAlt => 4,
+    };
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -338,6 +474,12 @@ pub fn apply_win11_dwm_chrome(hwnd_raw: isize, theme: AppTheme) {
             &corner_round as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            38,
+            &backdrop_type as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
         let margins = MARGINS {
             cxLeftWidth: 1,
             cxRightWidth: 1,
@@ -349,7 +491,52 @@ pub fn apply_win11_dwm_chrome(hwnd_raw: isize, theme: AppTheme) {
 }
 
 #[cfg(not(windows))]
-pub fn apply_win11_dwm_chrome(_hwnd_raw: isize, _theme: AppTheme) {}
+pub fn apply_win11_dwm_chrome(_hwnd_raw: isize, _theme: AppTheme, _backdrop: MicaBackdrop) {}
+
+/// Soft multi-layered Windows 11 Fluent ambient elevation shadow around each PDF page (#22).
+pub fn paint_page_elevation_shadow(painter: &egui::Painter, rect: Rect, is_dark: bool) {
+    let layers: &[(f32, f32, u8, u8)] = if is_dark {
+        &[
+            (7.0, 9.0, 6, 36),
+            (3.5, 4.5, 5, 52),
+            (1.0, 1.5, 4, 68),
+        ]
+    } else {
+        &[
+            (8.0, 10.0, 6, 12),
+            (4.0, 5.0, 5, 18),
+            (1.2, 1.8, 4, 24),
+        ]
+    };
+    for &(expand, dy, radius, alpha) in layers {
+        let sr = rect.expand(expand).translate(Vec2::new(0.0, dy));
+        painter.rect_filled(sr, CornerRadius::same(radius), Color32::from_black_alpha(alpha));
+    }
+}
+
+/// Realistic multi-band curved book-spine gutter shading down the center crease in Two-Page Spread (#22).
+pub fn paint_book_spine_gutter(painter: &egui::Painter, left_rect: Rect, right_rect: Rect, is_dark: bool) {
+    let spine_w = (left_rect.width() * 0.045).clamp(14.0, 32.0);
+    let max_alpha: f32 = if is_dark { 58.0 } else { 36.0 };
+    let steps = 8usize;
+    for i in 0..steps {
+        let t0 = i as f32 / steps as f32;
+        let t1 = (i + 1) as f32 / steps as f32;
+        // Ease-in cubic shadow curve towards the physical spine crease
+        let strength = ((1.0 - t0).powf(2.2) * max_alpha).round() as u8;
+        let col = Color32::from_black_alpha(strength);
+        let strip_l = Rect::from_min_max(
+            Pos2::new(left_rect.right() - spine_w * t1, left_rect.top()),
+            Pos2::new(left_rect.right() - spine_w * t0, left_rect.bottom()),
+        );
+        let strip_r = Rect::from_min_max(
+            Pos2::new(right_rect.left() + spine_w * t0, right_rect.top()),
+            Pos2::new(right_rect.left() + spine_w * t1, right_rect.bottom()),
+        );
+        painter.rect_filled(strip_l, CornerRadius::ZERO, col);
+        painter.rect_filled(strip_r, CornerRadius::ZERO, col);
+    }
+}
 
 pub fn extract_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};

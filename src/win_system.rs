@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-/// Detected system RAM and dynamically scaled pre-rendering + GPU/RAM cache limits.
+/// Detected system RAM and dynamically scaled pre-rendering + strict VRAM byte budget (#3, #10).
 #[derive(Debug, Clone, Copy)]
 pub struct HardwareCacheProfile {
     pub total_ram_gb: f32,
@@ -14,28 +14,28 @@ pub struct HardwareCacheProfile {
     /// Number of pages to silently pre-render ahead AND behind the current page when idle.
     pub prefetch_ahead: usize,
     pub prefetch_behind: usize,
-    /// Max high-DPI page textures retained in LRU cache per open PDF tab.
+    /// Max high-DPI page textures retained in fallback LRU cache per open PDF tab.
     pub texture_lru_pages: usize,
+    /// Strict byte-budgeted GPU VRAM cap (#3) preventing OOM on 400–500% zoom or A0 blueprints.
+    pub vram_budget_bytes: usize,
 }
 
 impl HardwareCacheProfile {
     pub fn detect() -> Self {
         let (total_gb, avail_gb) = query_system_ram_gb();
-        // Adaptively scale pre-rendering window & LRU texture budget with laptop hardware RAM!
-        let (ahead, behind, lru_pages) = if total_gb >= 30.0 {
-            (6, 3, 96)
+        let (ahead, behind, lru_pages, vram_mb) = if total_gb >= 30.0 {
+            (6, 3, 96, 640usize)
         } else if total_gb >= 15.0 {
-            (4, 2, 56)
+            (4, 2, 56, 448usize)
         } else if total_gb >= 7.5 {
-            (2, 1, 30)
+            (2, 1, 30, 320usize)
         } else {
-            (1, 1, 16)
+            (1, 1, 16, 192usize)
         };
-        // If current free memory is tight (< 1.5 GB free), gently throttle back to stay responsive
-        let (ahead, behind, lru_pages) = if avail_gb > 0.1 && avail_gb < 1.5 {
-            (1, 1, lru_pages.min(18))
+        let (ahead, behind, lru_pages, vram_mb) = if avail_gb > 0.1 && avail_gb < 1.5 {
+            (1, 1, lru_pages.min(18), vram_mb.min(192))
         } else {
-            (ahead, behind, lru_pages)
+            (ahead, behind, lru_pages, vram_mb)
         };
         Self {
             total_ram_gb: total_gb,
@@ -43,17 +43,29 @@ impl HardwareCacheProfile {
             prefetch_ahead: ahead,
             prefetch_behind: behind,
             texture_lru_pages: lru_pages,
+            vram_budget_bytes: vram_mb * 1024 * 1024,
+        }
+    }
+
+    /// Power-aware effective prefetch window: pauses on Battery Saver, reduces on battery (#10).
+    pub fn effective_prefetch(&self, power: crate::win_stability::PowerStatus, throttle_enabled: bool) -> (usize, usize) {
+        if throttle_enabled && power.battery_saver {
+            (0, 0)
+        } else if throttle_enabled && power.on_battery {
+            (self.prefetch_ahead.min(1), 0)
+        } else {
+            (self.prefetch_ahead, self.prefetch_behind)
         }
     }
 
     pub fn summary(&self) -> String {
         format!(
-            "{:.0} GB RAM ({:.1} GB free) · Pre-renders +{} / -{} pages · {} page cache",
+            "{:.0} GB RAM ({:.1} GB free) · +{} / -{} prefetch · {} MB VRAM cap",
             self.total_ram_gb.max(4.0),
             self.avail_ram_gb.max(0.1),
             self.prefetch_ahead,
             self.prefetch_behind,
-            self.texture_lru_pages
+            self.vram_budget_bytes / (1024 * 1024)
         )
     }
 }
@@ -155,10 +167,11 @@ pub fn reveal_in_explorer(path: &Path) {
 #[cfg(not(windows))]
 pub fn reveal_in_explorer(_path: &Path) {}
 
-/// Spawns a separate independent `Rust PDF Reader` window opening `path` at `page_index` (Tear-Off Tab!).
+/// Spawns a separate independent `Rust Pdf` window opening `path` at `page_index` (Tear-Off Tab!).
 pub fn spawn_new_window(path: &Path, page_index: usize) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Current exe unavailable: {e}"))?;
     std::process::Command::new(exe)
+        .arg("--new-window")
         .arg(path)
         .arg("--page")
         .arg((page_index + 1).to_string())

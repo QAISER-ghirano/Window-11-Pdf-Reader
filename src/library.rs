@@ -125,7 +125,7 @@ impl LibraryStore {
     }
 
     pub fn welcome_pdf_path(&self) -> PathBuf {
-        self.root_dir.join("Rust PDF Reader Guide.pdf")
+        self.root_dir.join("Rust Pdf Guide.pdf")
     }
 
     fn manifest_path(&self) -> PathBuf {

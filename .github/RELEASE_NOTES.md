@@ -1,49 +1,56 @@
-## Rust PDF Reader v2.0.0 for Windows 11 (x64)
+## Rust Pdf v3.0.0 for Windows 11 (x64)
 
-Download **`Rust PDF Reader Setup.exe`** below to install or upgrade on any **Windows 10 / Windows 11 (64-bit)** PC — completely self-contained (~8 MB, zero extra runtimes or admin privileges required).
+Download **`Rust Pdf Setup.exe`** below to install or upgrade on any **Windows 10 / Windows 11 (64-bit)** PC — completely self-contained (**11.3 MB**, zero extra runtimes or admin privileges required).
+
+> **Renamed to `Rust Pdf`** — existing `Rust PDF Reader` v2.0 installations are upgraded and migrated cleanly with automatic shortcut & registry cleanup.
 
 ---
 
-### What's New in v2.0.0 (Full Native Rust Rewrite + Major Feature Release)
+### What's New in v3.0.0 (30 Major Stability, GPU Performance, Feature & Aesthetic Upgrades)
 
-- **Rebuilt in Native Rust + Chromium PDFium (~8 MB Single-File Installer)**
-  - Ultra-fast live-file streaming directly from disk with zero background indexing bloat, native Windows 11 Fluent Mica/Acrylic styling, transparent custom app icon everywhere, and automatic Desktop & Start Menu shortcuts (pinnable to Start and Taskbar).
-- **Smooth, Non-Overlapping SDF Highlighter + Full Underline Tool (Text-Snap & Freehand)**
-  - Single-pass Signed Distance Field (SDF) rounded-pill & smooth-capsule highlight compositor eliminates sharp 90° edges and overlap double-darkening in both Light and Dark modes.
-  - **Locked Text-Snap:** Text-snapped highlights and underlines stick permanently to text lines and cannot be dislodged when dragging—dragging over highlighted text cleanly selects text instead.
-  - **Full Underline Support:** Added Text-Snap & Freehand Underlining to the toolbar, floating quick-bar (`3`), XP-Pen Radial Wheel, right-click menu, and the text-selection mini-bar (**Copy | Highlight | Underline | Read**).
-  - **Expanded 10-Color + Black & Custom Color Picker:** Change highlighter, underline, pen, shape, and text colors to **Yellow, Mint, Emerald Green, Red, Rose Pink, Sky Blue, Orange, Lavender, Teal, Black**, or any custom RGB color—plus right-click any annotation to recolor it.
-- **Enhanced Windows 11 Neural OCR (Works Across Scanned, Dark-Slide & Hybrid PDFs)**
-  - Automatically detects dark-background slides / Dark Mode bitmaps, inverts to black-on-white, applies percentile contrast stretching, scales to 1600–2000 px, handles rotated pages and hybrid watermarked PDFs, and runs immediately on visible pages so Text Selection, `Ctrl+C` Copy, Text-Snap Highlighting, Underlining, and Read Aloud work reliably on scanned books.
-- **Redesigned Aesthetic Home Library & Virtual PDF Folders**
-  - Clean two-pane Windows 11 gallery with a left **Virtual Folders** sidebar rail (*All PDFs*, *Pinned*, *Unfiled*, plus custom color-coded folders).
-  - Drag any PDF card onto a folder (or use the card folder menu) to organize your library without moving or touching your live PDF files on disk.
-- **12 Major Productivity & Power Features Added:**
-  - **Notes & Highlights Summary Panel:** 4th sidebar tab with type/color filters, click-to-jump, and one-click **Export Study Notes to Markdown (`.md`)**.
-  - **Two-Page Spread & Split-Screen Compare:** Book spread view + compare two open PDFs side-by-side inside one window.
-  - **Page Organizer:** Reorder, rotate, delete pages, insert **Blank / Lined / Grid** XP-Pen note pages, and merge another PDF directly in place.
-  - **XP-Pen Stylus Upgrade:** 1024-level pressure curve slider, handwriting stabilizer slider, palm rejection, tail/barrel eraser, and translucent **Radial Quick-Wheel** (`Q` or barrel button).
-  - **Hardware-Adaptive Pre-Rendering & LRU Cache:** Scales background page pre-rendering (`+1/-1` up to `+6/-3` pages) and texture cache size automatically based on your laptop's RAM.
-  - **Native Windows Print (`Ctrl+P`), Auto System Light/Dark Sync & Search All Open Tabs**.
-  - **Navigation History (`Alt+Left` / `Alt+Right` & mouse side buttons) + Clickable Internal/External PDF Links**.
-  - **Smart Margin Auto-Crop** (visually trims blank page margins while keeping annotations pixel-aligned).
-  - **Warm Sepia Eye-Care Theme** with adjustable warmth slider.
-  - **Reading Progress Bar, Color-Tagged Page Bookmarks (`Ctrl+D`) & Compact Study / Pomodoro Timer**.
-  - **Rich Text & Shape Styles** (Segoe UI / Serif / Mono fonts, Bold, Italic, Note Card fill; Dashed borders, Soft Fill & Opacity).
-  - **Session Restore, Crash-Safe Auto-Recovery, Tear-Off Multi-Window Tabs & Customizable `1`–`9` Shortcuts**.
+#### Stability, Crash Safety & Reliability
+- **Isolated PDFium Pre-Flight Crash Sandbox & Panic Shield:** Untrusted or malformed PDFs are validated in an isolated subprocess with a watchdog timeout before loading, and worker panics are caught safely without bringing down the app.
+- **Native DirectX 12 / Vulkan / GL (`wgpu`) GPU Backend:** Replaced OpenGL with modern `wgpu` rendering with automatic Windows WARP software fallback and graceful GPU resilience.
+- **Zero-Data-Loss Atomic Saves & Rolling Backups:** Every save is re-opened and structurally verified before swapping on disk, writes rolling `.bak.pdf` backups (last 5 saves), retries transient cloud-sync locks (OneDrive/Dropbox/antivirus), and shows an external-modification conflict modal so edits are never overwritten silently.
+- **Background Non-Blocking Operations with Cancel:** Heavy Save, Print, Redact, Flatten, Export, Metadata Scrub, and Page Reorganize jobs run off the UI thread with live progress and instant Cancel.
+- **Single-Instance Windows Named Pipe IPC:** Opening multiple PDFs from File Explorer merges them cleanly into tabs inside one active window (plus `--new-window` for multi-window workflows).
+- **Rotating Session Logs, Crash Mini-Dumps & Diagnostics Modal:** Writes structured logs and `.dmp` mini-dumps on fatal exceptions, plus a 1-click **Diagnostics & Health Check** modal (GPU adapter, RAM/VRAM budget, PDFium, OCR packs, XP-Pen status, and Copy Report).
+
+#### GPU Performance & Memory Efficiency
+- **Zero-CPU GPU WGSL Page Shaders:** Hue-preserving Dark Mode, Warm Sepia Eye-Care tinting, and single-pass non-overlapping SDF highlight compositing run directly on the GPU — instant 120 FPS theme switching with zero CPU re-rendering!
+- **Byte-Budgeted VRAM LRU & High-Zoom Tiled Rendering:** Enforces a strict hardware-adaptive VRAM budget and renders only visible 2×2 / 3×3 tiles above 2100 px width so 300%–500% zoom stays razor-sharp without RAM spikes.
+- **Generation-Cancelled Progressive Streaming & Battery Saver Throttle:** Cancels stale render requests immediately during rapid scrolling and automatically scales back prefetch when Windows Battery Saver is active.
+- **Persistent Tiny OCR Disk Cache (50 MB LRU Cap):** Caches compact OCR word bounding boxes keyed by fast file fingerprint so scanned textbooks reopen instantaneously with selectable text.
+- **Streaming Regex, Case-Sensitive & Whole-Word Search:** Live streaming search results with clickable match snippets across current or all open tabs.
+
+#### Document, Study & Security Power Features
+- **Interactive AcroForm Filling, Reusable XP-Pen Signatures & Digital Signature Inspector:** Fill PDF text fields, checkboxes, radios, and dropdowns live on pages; draw or import reusable handwritten signatures; inspect cryptographic PDF signatures in the Info sidebar.
+- **True Permanent Redaction & 1-Click Metadata Scrubber:** Permanently removes underlying text, images, vector paths, and annotations under redaction boxes and burns opaque black bars into the PDF content stream — or strips all Author/Title/Creator metadata in one click.
+- **Export Annotated/Bookmarked Pages, Flatten Annotations & Hide All Annotations (`Ctrl+Shift+H`):** Export condensed study-guide PDFs, flatten markup for universal viewer compatibility, or toggle Active Recall mode to hide all highlights/notes cleanly.
+- **Collapsible Sticky Notes & Arrow Callout Boxes:** Inline expandable study notes and anchored callout annotations saved directly into the PDF.
+- **Inline Define / Dictionary Lookup:** Click **Define** on any selected word for instant offline + online definitions right on the canvas.
+- **Built-In Verified SHA-256 GitHub Releases Auto-Updater:** Checks GitHub Releases asynchronously, verifies the `.sha256` checksum before installing, and launches the upgrade in one click.
+
+#### Lightweight Windows 11 Aesthetics
+- **Native Windows 11 Mica / Mica Alt / Acrylic Chrome & Accent Sync:** Live DWM material selector, 5 curated Fluent presets (including Windows 11 Accent Sync & OLED True Black), and optional subtle book-cover ambient canvas tinting.
+- **Zen Distraction-Free Mode (`F10`), Reading Ruler / Focus Band & Realistic Page Elevation:** Soft 3-layer page drop shadows, curved book-spine gutter shading in Two-Page Spread, and critically damped spring zoom physics (respecting Windows reduced-motion settings).
+- **Spotlight Command Palette (`Ctrl+K`), "Continue Reading" Home Hero Card, Floating Mini-Status Capsule, Overlay Page-Thumbnail Scrubber & Tool-Switch Micro-Toasts.**
 
 ---
 
 ### Screenshots
 
-**Redesigned Home Library & Virtual Folders**
-![Rust PDF Reader Home Library](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/home-library.png)
+**Home Library — "Continue Reading" Hero Card & Virtual Folders**
+![Rust Pdf Home Library](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/home-library.png)
 
-**Dark Mode with Enhanced OCR Text-Snap Highlighting, Underlining & Selection Bar**
-![Rust PDF Reader Dark Mode OCR](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/dark-mode-reader.png)
+**GPU Dark Mode, Responsive CommandBar, Floating Quick-Bar & Mini-Status Capsule**
+![Rust Pdf Dark Mode Reader](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/dark-mode-reader.png)
+
+**Spotlight Command Palette (`Ctrl+K`)**
+![Rust Pdf Spotlight Command Palette](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/command-palette.png)
 
 **XP-Pen Radial Quick-Wheel (`Q` or Stylus Barrel Button)**
-![Rust PDF Reader Radial Quick Wheel](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/xppen-radial-wheel.png)
+![Rust Pdf Radial Quick Wheel](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/xppen-radial-wheel.png)
 
 **Resizable & Customizable Windows 11 Context Menu**
-![Rust PDF Reader Context Menu](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/context-menu.png)
+![Rust Pdf Context Menu](https://raw.githubusercontent.com/QAISER-ghirano/Window-11-Pdf-Reader/main/docs/screenshots/context-menu.png)

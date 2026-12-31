@@ -12,7 +12,7 @@ use egui::{
 };
 
 use crate::library::{LibraryEntry, LibraryStore};
-use crate::models::{format_bytes, AppTheme, Rgba};
+use crate::models::{format_bytes, Rgba};
 use crate::win11_style::{
     accent_pill_button, fluent_acrylic_frame, icon_text, icons, paint_pdf_badge_icon, FluentPalette,
 };
@@ -68,12 +68,12 @@ pub fn draw_home_ui(
     cover_textures: &mut HashMap<String, TextureHandle>,
     home_search: &mut String,
     home_ui: &mut HomeUiState,
-    theme: AppTheme,
+    p: &FluentPalette,
     touch_mode: bool,
     status_msg: &str,
 ) -> Option<HomeAction> {
     let mut action: Option<HomeAction> = None;
-    let p = FluentPalette::for_theme(theme);
+    let p = *p;
 
     // If user selected a folder that was deleted, fall back to All
     if let HomeFolderFilter::Folder(ref fid) = home_ui.filter {
@@ -126,13 +126,13 @@ pub fn draw_home_ui(
                 ui.vertical(|ui| {
                     ui.add_space(2.0);
                     ui.label(
-                        RichText::new("Rust PDF Reader")
-                            .size(21.0)
+                        RichText::new("Rust Pdf")
+                            .size(21.5)
                             .strong()
                             .color(p.text_primary),
                     );
                     ui.label(
-                        RichText::new("Your live PDF library")
+                        RichText::new("Native Windows 11 · DirectX GPU · Live PDF Library")
                             .size(12.0)
                             .color(p.text_secondary),
                     );
@@ -510,6 +510,25 @@ pub fn draw_home_ui(
                     .show(ui, |ui| {
                         let grid_w = (right_w - 14.0).max(240.0);
                         ui.set_max_width(grid_w);
+
+                // Calm "Continue Reading" Hero Card (#26) for the most recent live book!
+                if home_ui.filter == HomeFolderFilter::All && query.is_empty() {
+                    if let Some(hero) = entries.iter().find(|e| e.exists_on_disk) {
+                        if let Some(ha) = draw_continue_reading_hero(
+                            ctx,
+                            ui,
+                            library,
+                            cover_textures,
+                            hero,
+                            &p,
+                            grid_w,
+                            touch_mode,
+                        ) {
+                            action = Some(ha);
+                        }
+                        ui.add_space(18.0);
+                    }
+                }
 
                 // Active Section Title + Count + Subtle Live Status
                 let section_title = match &home_ui.filter {
@@ -926,11 +945,13 @@ fn draw_gallery_book_card(
     }
 
     let mut action = None;
-    let (card_rect, card_resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click_and_drag());
+    let (base_rect, card_resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click_and_drag());
     let hovered = card_resp.hovered()
         || ctx
             .input(|i| i.pointer.hover_pos())
-            .is_some_and(|pt| card_rect.contains(pt));
+            .is_some_and(|pt| base_rect.contains(pt));
+    // Gentle Fluent elevation lift on hover (#26)
+    let card_rect = base_rect.translate(Vec2::new(0.0, if hovered { -2.5 } else { 0.0 }));
 
     if card_resp.drag_started() {
         home_ui.dragging_entry_id = Some(entry.id.clone());
@@ -1158,6 +1179,152 @@ fn draw_gallery_book_card(
     } else if card_resp.clicked() {
         action = Some(HomeAction::OpenPath(PathBuf::from(&entry.path)));
     }
+
+    action
+}
+
+/// Calm "Continue Reading" Hero Card with circular progress ring & 1-click Resume (#26).
+#[allow(clippy::too_many_arguments)]
+fn draw_continue_reading_hero(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    library: &LibraryStore,
+    cover_textures: &mut HashMap<String, TextureHandle>,
+    entry: &LibraryEntry,
+    p: &FluentPalette,
+    grid_w: f32,
+    touch_mode: bool,
+) -> Option<HomeAction> {
+    if !cover_textures.contains_key(&entry.id) {
+        let cover_path = library.cover_path(&entry.id);
+        if cover_path.exists() {
+            if let Ok(bytes) = std::fs::read(&cover_path) {
+                if let Ok(img) = image::load_from_memory(&bytes) {
+                    let rgba = img.to_rgba8();
+                    let ci = egui::ColorImage::from_rgba_unmultiplied(
+                        [rgba.width() as usize, rgba.height() as usize],
+                        rgba.as_raw(),
+                    );
+                    let tex = ctx.load_texture(format!("cover_{}", entry.id), ci, egui::TextureOptions::LINEAR);
+                    cover_textures.insert(entry.id.clone(), tex);
+                }
+            }
+        }
+    }
+
+    let mut action = None;
+    let prog = if entry.page_count > 0 {
+        ((entry.last_page + 1) as f32 / entry.page_count as f32).clamp(0.02, 1.0)
+    } else {
+        0.0
+    };
+    let pct = (prog * 100.0).round() as usize;
+
+    egui::Frame::NONE
+        .fill(p.card_bg)
+        .stroke(Stroke::new(1.0_f32, p.border_subtle))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width((grid_w - 32.0).max(200.0));
+            ui.horizontal(|ui| {
+                // Crisp book cover preview
+                let (cov_r, cov_resp) = ui.allocate_exact_size(Vec2::new(66.0, 88.0), Sense::click());
+                ui.painter().rect_filled(
+                    cov_r.translate(Vec2::new(0.0, 2.5)),
+                    CornerRadius::same(5),
+                    Color32::from_black_alpha(if p.is_dark { 75 } else { 24 }),
+                );
+                ui.painter().rect_filled(cov_r, CornerRadius::same(5), Color32::WHITE);
+                if let Some(tex) = cover_textures.get(&entry.id) {
+                    ui.painter().image(
+                        tex.id(),
+                        cov_r,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else {
+                    paint_pdf_badge_icon(ui.painter(), cov_r.shrink(12.0));
+                }
+                if cov_resp.clicked() {
+                    action = Some(HomeAction::OpenPath(PathBuf::from(&entry.path)));
+                }
+
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("CONTINUE READING")
+                            .size(10.5)
+                            .strong()
+                            .color(p.accent),
+                    );
+                    ui.add_space(2.0);
+                    let display_name = std::path::Path::new(&entry.path)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| entry.title.clone());
+                    ui.label(
+                        RichText::new(display_name)
+                            .size(16.5)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Page {} of {}  ·  {}  ·  {}% completed",
+                            entry.last_page + 1,
+                            entry.page_count.max(1),
+                            format_bytes(entry.file_bytes),
+                            pct
+                        ))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                    );
+                });
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if accent_pill_button(
+                        ui,
+                        icons::PLAY,
+                        &format!("Resume p.{}", entry.last_page + 1),
+                        p,
+                        touch_mode,
+                    )
+                    .clicked()
+                    {
+                        action = Some(HomeAction::OpenPath(PathBuf::from(&entry.path)));
+                    }
+
+                    ui.add_space(12.0);
+                    // Clean vector circular completion ring (#26)
+                    let (ring_r, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                    let center = ring_r.center();
+                    let radius = 20.0_f32;
+                    ui.painter().circle_stroke(
+                        center,
+                        radius,
+                        Stroke::new(3.5_f32, p.border_subtle.gamma_multiply(0.8)),
+                    );
+                    let steps = ((prog * 36.0).ceil() as usize).max(2);
+                    let arc_pts: Vec<Pos2> = (0..=steps)
+                        .map(|i| {
+                            let t = (i as f32 / steps as f32) * prog;
+                            let a = -std::f32::consts::FRAC_PI_2 + t * std::f32::consts::TAU;
+                            Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin())
+                        })
+                        .collect();
+                    ui.painter().add(egui::Shape::line(arc_pts, Stroke::new(3.5_f32, p.accent)));
+                    ui.painter().text(
+                        center,
+                        Align2::CENTER_CENTER,
+                        format!("{pct}%"),
+                        FontId::proportional(11.0),
+                        p.text_primary,
+                    );
+                });
+            });
+        });
 
     action
 }
